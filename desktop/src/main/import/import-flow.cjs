@@ -465,7 +465,17 @@ function createImportFlow({ store, vaultFs, sourceRegistry, now = () => new Date
         return confirmations.size;
     }
 
-    return Object.freeze({ startImport, confirmOverwrite, reportOpenOutcome, pendingConfirmations });
+    /**
+     * 作废全部待处理覆盖确认（恢复切换后旧会话必须失效）；后续确认请求按 `confirmation-unknown` 拒绝。
+     * @returns {number} 被作废的确认数。
+     */
+    function invalidatePending() {
+        const discarded = confirmations.size;
+        confirmations.clear();
+        return discarded;
+    }
+
+    return Object.freeze({ startImport, confirmOverwrite, reportOpenOutcome, pendingConfirmations, invalidatePending });
 }
 
 module.exports = {

@@ -69,6 +69,20 @@ const VAULT_ERROR_CODES = Object.freeze({
     CONFIRMATION_UNKNOWN: 'confirmation-unknown',
     CONFIRMATION_STALE: 'confirmation-stale',
     OPEN_FAILED: 'open-failed',
+    BACKUP_TEST_MARKER: 'backup-test-marker',
+    BACKUP_DESTINATION_REJECTED: 'backup-destination-rejected',
+    BACKUP_STAGING_FAILED: 'backup-staging-failed',
+    BACKUP_VERIFY_FAILED: 'backup-verify-failed',
+    BACKUP_PACKAGE_MISSING: 'backup-package-missing',
+    BACKUP_PACKAGE_CORRUPT: 'backup-package-corrupt',
+    BACKUP_PACKAGE_CHANGED: 'backup-package-changed',
+    BACKUP_VERSION_UNSUPPORTED: 'backup-version-unsupported',
+    BACKUP_PATH_INVALID: 'backup-path-invalid',
+    BACKUP_DUPLICATE_ENTRY: 'backup-duplicate-entry',
+    BACKUP_CLOSURE_INCOMPLETE: 'backup-closure-incomplete',
+    BACKUP_PREVIEW_STALE: 'backup-preview-stale',
+    BACKUP_MODE_INVALID: 'backup-mode-invalid',
+    BACKUP_FAULT_STATE: 'backup-fault-state',
 });
 
 /**

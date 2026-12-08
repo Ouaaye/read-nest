@@ -28,6 +28,7 @@ const {
 const { validatePointer, validateManifest } = require('./vault-schema.cjs');
 const { createVaultFs, sha256Hex } = require('./vault-fs.cjs');
 const { createVaultCommitter } = require('./vault-commit.cjs');
+const { verifyManifestClosure } = require('./vault-closure.cjs');
 const { applyCommand, COMMAND_TYPES } = require('./vault-reducer.cjs');
 const { inspectVaultCandidate } = require('./vault-guard.cjs');
 const { acquireVaultLock } = require('./vault-lock.cjs');
@@ -135,7 +136,7 @@ function createVaultStore({
     }
 
     /**
-     * 启动时核验清单引用的完整性。
+     * 启动时核验清单引用的完整性；闭包遍历与备份共用 `vault-closure.cjs`，不在此另写一套。
      * @param {Object} checked 已通过结构校验的清单。
      * @returns {void}
      * @throws {Error} 任一引用缺失或摘要不符时抛 `reference-broken`。
@@ -145,29 +146,8 @@ function createVaultStore({
         for (const ref of checked.dedupe) readJsonObject(ref);
         if (checked.settings) readJsonObject(checked.settings);
         for (const entry of checked.archives) readJsonObject(entry.record);
-        for (const ref of checked.sources) {
-            const target = resolveInsideVault(root, sourceObjectSegments(ref.sha256, ref.format));
-            if (!exists(target)) {
-                throw createVaultError(VAULT_ERROR_CODES.REFERENCE_BROKEN, '引用的阅读副本缺失。', { sha256: ref.sha256, format: ref.format });
-            }
-            const actual = vaultFs.hashFile(target);
-            if (actual.sha256 !== ref.sha256 || actual.bytes !== ref.bytes) {
-                throw createVaultError(VAULT_ERROR_CODES.REFERENCE_BROKEN, '引用的阅读副本摘要不符。', {
-                    sha256: ref.sha256,
-                    actualSha256: actual.sha256,
-                });
-            }
-        }
-        for (const record of checked.books) {
-            const referenced = checked.sources.some(
-                (ref) => ref.sha256 === record.source.sha256 && ref.format === record.source.format,
-            );
-            if (!referenced) {
-                throw createVaultError(VAULT_ERROR_CODES.REFERENCE_BROKEN, '活动记录引用的阅读副本未登记在清单中。', {
-                    recordId: record.recordId,
-                });
-            }
-        }
+        // JSON 对象已逐份解析校验；这里只补阅读副本的缺失/摘要核验，避免整份清单再哈希一遍。
+        verifyManifestClosure({ root, manifest: checked, vaultFs, kinds: ['source'] });
     }
 
     /**

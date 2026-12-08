@@ -34,6 +34,10 @@ const { createImportFlow } = require('./import/import-flow.cjs');
 const { COMMAND_TYPES } = require('./vault/vault-reducer.cjs');
 const { createVaultFs } = require('./vault/vault-fs.cjs');
 const { registerVaultIpcHandlers } = require('./vault/vault-ipc.cjs');
+const { createBackupDestinations } = require('./backup/backup-destinations.cjs');
+const { createBackupFlow } = require('./backup/backup-flow.cjs');
+const { createRestoreFlow } = require('./backup/restore-flow.cjs');
+const { registerBackupIpcHandlers } = require('./backup/backup-ipc.cjs');
 
 /** 桌面壳根目录（`desktop/`）。 */
 const DESKTOP_ROOT = path.resolve(__dirname, '..', '..');
@@ -70,6 +74,20 @@ const progressCoalescer = createProgressCoalescer({
         expectedRevision: vaultStore.currentRevision(),
         payload: { updates },
     }),
+});
+
+/** 备份目的地/备份包令牌表：只在进程内把用户选择换成不透明令牌。 */
+const backupDestinationRegistry = createBackupDestinations();
+
+/** 备份生成：固定一次已提交快照、流式复制闭包、核验后发布最终包名。 */
+const backupFlow = createBackupFlow({ store: vaultStore, vaultFs });
+
+/** 恢复：预检 → 预览 → 二次核验 → 以新提交纪元切换；切换前作废旧会话待提交进度与导入确认。 */
+const restoreFlow = createRestoreFlow({
+    store: vaultStore,
+    vaultFs,
+    coalescer: progressCoalescer,
+    importFlow,
 });
 
 /** @type {Object|null} 主窗口；第二个实例与 IPC 校验都依赖它。 */
@@ -231,6 +249,16 @@ async function startDesktopShell() {
             coalescer: progressCoalescer,
             persistBinding: persistVaultBinding,
             installRoots: [DESKTOP_ROOT, appDataRoot],
+        },
+    });
+    registerBackupIpcHandlers({
+        ipcMain,
+        getMainWindow: () => mainWindow,
+        services: {
+            store: vaultStore,
+            backupFlow,
+            restoreFlow,
+            destinationRegistry: backupDestinationRegistry,
         },
     });
 

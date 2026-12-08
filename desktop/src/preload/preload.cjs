@@ -40,6 +40,15 @@ const VAULT_CHANNELS = Object.freeze({
     READ_SOURCE: 'readnest:vault:read-source',
 });
 
+/** 备份通道；与 `src/main/backup/backup-ipc.cjs` 的 `BACKUP_CHANNELS` 逐字一致。 */
+const BACKUP_CHANNELS = Object.freeze({
+    CHOOSE_DESTINATION: 'readnest:backup:choose-destination',
+    CREATE: 'readnest:backup:create',
+    CHOOSE_PACKAGE: 'readnest:backup:choose-package',
+    PREVIEW_RESTORE: 'readnest:backup:preview-restore',
+    RESTORE: 'readnest:backup:restore',
+});
+
 contextBridge.exposeInMainWorld('readnestDesktop', {
     getRuntimeInfo: () => ipcRenderer.invoke(CHANNELS.RUNTIME_INFO),
     storage: {
@@ -61,5 +70,12 @@ contextBridge.exposeInMainWorld('readnestDesktop', {
         writeNote: (request) => ipcRenderer.invoke(VAULT_CHANNELS.WRITE_NOTE, request),
         readNotes: (request) => ipcRenderer.invoke(VAULT_CHANNELS.READ_NOTES, request),
         readSource: (request) => ipcRenderer.invoke(VAULT_CHANNELS.READ_SOURCE, request),
+    },
+    backup: {
+        chooseDestination: () => ipcRenderer.invoke(BACKUP_CHANNELS.CHOOSE_DESTINATION),
+        create: (request) => ipcRenderer.invoke(BACKUP_CHANNELS.CREATE, request),
+        choosePackage: () => ipcRenderer.invoke(BACKUP_CHANNELS.CHOOSE_PACKAGE),
+        previewRestore: (request) => ipcRenderer.invoke(BACKUP_CHANNELS.PREVIEW_RESTORE, request),
+        restore: (request) => ipcRenderer.invoke(BACKUP_CHANNELS.RESTORE, request),
     },
 });

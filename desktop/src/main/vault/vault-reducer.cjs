@@ -14,7 +14,7 @@
 
 const { VAULT_ERROR_CODES, createVaultError } = require('./vault-errors.cjs');
 const { VAULT_SCHEMA_VERSION, jsonObjectSegments, assertFormat, assertSha256Hex } = require('./vault-paths.cjs');
-const { toJsonSnapshot } = require('./vault-schema.cjs');
+const { toJsonSnapshot, validateManifest } = require('./vault-schema.cjs');
 const { sha256Hex } = require('./vault-fs.cjs');
 
 /** 归档原因常量；与 `vault-schema.cjs` 的 `ARCHIVE_REASONS` 对应。 */
@@ -29,6 +29,7 @@ const COMMAND_TYPES = Object.freeze({
     APPEND_LOG: 'appendLog',
     WRITE_NOTE: 'writeNote',
     CONFIRM_OPEN: 'confirmOpen',
+    RESTORE_SNAPSHOT: 'restoreSnapshot',
 });
 
 /**
@@ -352,6 +353,51 @@ function applyCommand(state, command, { now }) {
         record.updatedAt = createdAt;
         result = { recordId: record.recordId, versionId: record.versionId, status: 'active' };
         return { manifest, objects, sources, result };
+    }
+
+    if (command.type === COMMAND_TYPES.RESTORE_SNAPSHOT) {
+        // 恢复只复用本事务时序：清单整份替换为新提交纪元（revision 递增、parent 指向当前），
+        // 旧写会话凭旧 revision 自然失效；绝不回拨 revision，也不引入源金库的 vaultId。
+        const payloadManifest = payload.manifest;
+        if (!payloadManifest || typeof payloadManifest !== 'object' || Array.isArray(payloadManifest)) {
+            throw createVaultError(VAULT_ERROR_CODES.INVALID_ARGUMENT, '恢复命令缺少备份清单。');
+        }
+        const nextManifest = createEmptyManifest({
+            vaultId: state.vaultId,
+            revision: state.revision + 1,
+            parentManifestSha256: state.manifestSha256,
+            createdAt,
+            operationId: command.operationId,
+        });
+        nextManifest.books = clone(payloadManifest.books || []);
+        nextManifest.archives = clone(payloadManifest.archives || []);
+        nextManifest.logs = clone(payloadManifest.logs || []);
+        nextManifest.settings = payloadManifest.settings === null || payloadManifest.settings === undefined
+            ? null
+            : clone(payloadManifest.settings);
+        // 去重回执只服务本机导入，不随备份迁移；恢复后从空开始。
+        nextManifest.dedupe = [];
+        nextManifest.sources = clone(payloadManifest.sources || []);
+
+        const validated = validateManifest(nextManifest);
+        if (!validated.ok) {
+            throw createVaultError(VAULT_ERROR_CODES.INVALID_ARGUMENT, '恢复清单结构不合法。', { reason: validated.reason });
+        }
+        for (const object of payload.objects || []) objects.push(object);
+        for (const source of payload.sources || []) {
+            addSourceRef(nextManifest, source);
+            sources.push(source);
+        }
+        result = {
+            mode: payload.mode,
+            revision: nextManifest.revision,
+            books: nextManifest.books.length,
+            archives: nextManifest.archives.length,
+            logs: nextManifest.logs.length,
+            sources: nextManifest.sources.length,
+            skipped: clone(payload.skipped || []),
+        };
+        return { manifest: nextManifest, objects, sources, result };
     }
 
     throw createVaultError(VAULT_ERROR_CODES.INVALID_ARGUMENT, `未登记的命令类型：${String(command.type)}`, { type: command.type });

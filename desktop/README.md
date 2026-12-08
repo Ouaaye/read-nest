@@ -110,6 +110,49 @@
 | `src/main/progress-coalescer.cjs` | 进度写入合并，仅提交后才宣布持久化成功 |
 | `src/main/ipc-sender.cjs` | 来源校验共享实现（内存存储通道与金库通道共用） |
 
+## 5.2 阶段 3：完整备份、恢复与失败隔离（R004）
+
+| 路径 | 职责 |
+| --- | --- |
+| `src/main/vault/vault-closure.cjs` | 清单引用闭包：备份必须包含、启动必须核验的唯一文件集合（由清单派生，不枚举目录） |
+| `src/main/backup/backup-manifest.cjs` | `backup.json` 契约、派生（去机器回执）、`totals`、快照一致性核验 |
+| `src/main/backup/backup-paths.cjs` | 目的地准入（规范化后拒绝金库内路径与链接绕回）、规范包名与 `.partial` 暂存名 |
+| `src/main/backup/backup-copy.cjs` | 流式复制 + 复制后重摘；绑定文件系统门面的 `createCopyTools()` |
+| `src/main/backup/backup-package.cjs` | 读包并核验结构 / 路径封闭 / 无多余重复项 / 逐文件摘要 / 闭包 / 快照一致性 |
+| `src/main/backup/backup-flow.cjs` | 生成备份：固定快照 → 复制闭包到同级 `.partial` → 整包复核 → 重命名为最终包名 |
+| `src/main/backup/restore-flow.cjs` | 恢复：预览 → 二次核验（包指纹 + 逐文件重摘）→ 新提交纪元整份切换 |
+| `src/main/backup/backup-destinations.cjs` | 目的地/包令牌表（渲染进程拿不到绝对路径），令牌与选定包名一起登记 |
+| `src/main/backup/backup-ipc.cjs` | 窄通道：选择目的地 / 生成 / 选择包 / 预览恢复 / 确认恢复（绑定当前 revision） |
+| `tests/backup/backup-matrix.test.mjs` | 注入矩阵（不同字节、同 SHA 异进度、同名异格式、损坏/缺文件、未知版本、重复路径、越界、revision 漂移、包被换、备份写入隔离、撤回） |
+
+`backup.json` 契约（`backup-manifest.cjs` 的 `buildBackupHeader()`）：
+
+| 字段 | 含义 |
+| --- | --- |
+| `format` | 恒为 `readnest-backup` |
+| `backupVersion` | 恒为 `1`；未知版本拒绝恢复 |
+| `createdAt` | 产生时间（ISO-8601 UTC 毫秒） |
+| `source.vaultId` / `source.revision` / `source.manifestSha256` | 源金库标识、已提交 revision、指针里的清单摘要（追溯用） |
+| `snapshot.manifestSha256` / `manifestBytes` / `schemaVersion` | 备份派生清单自身的摘要与字节数（恢复只信这一份） |
+| `snapshot.books` / `archives` / `logs` / `sources` | 快照摘要（条目计数） |
+| `entries[]` | 每项规范相对路径、字节数、SHA-256：`snapshots/<sha>.json`、`objects/json/<sha>.json`、`objects/source/<sha>.<format>` |
+| `excluded` | 显式排除项：机器回执、暂存、恢复区、凭据、导出目录 |
+| `totals` | 实际复制后的文件数与总字节数 |
+
+排除规则由闭包派生保证：`deriveBackupManifest()` 把 `dedupe` 清空；备份只遍历闭包内的三类路径，因此
+`vault.json` 指针、`staging/`、`recovery/`、机器配置、凭据与未被清单引用的对象都不可能进入包。
+
+恢复双模式（`restore-flow.cjs`）：
+
+- **overwrite**：活动阅读域、设置与归档以备份为准；预览列出将消失条目；机器配置不替换。
+- **merge-missing**：按 `recordId` / 版本 SHA / 同名同格式槽判冲突，**任一命中即整条跳过**；不取较新进度、不逐字段合并。
+
+恢复只写当前绑定金库：`vault-reducer.cjs` 的 `restoreSnapshot` 在当前 revision 上加一、`parentManifestSha256` 指向当前清单，
+**不回拨 revision**、不引入源 `vaultId`；切换前 `progress-coalescer.discardAll()` 与 `import-flow.invalidatePending()` 让旧写会话失效。
+提交前失败继续用原快照；提交后撤回由用户核对差异后把上一快照作为**新 revision**提交。活动指针损坏属只读故障态，恢复入口停用。
+
+本卡全部运行期验收仍为 **NOT-RUN**：未启动 Electron、未跑测试、未写真实金库。
+
 提交时序（`vault-commit.cjs` 内 `commitTransaction`，逐条注释对应 §2）：序列化命令并检查 revision → 同卷独占暂存 →
 UTF-8 写入 + 大小/哈希校验 + 句柄刷新关闭 → 先发布不可变对象 → 再发布不可变清单 → 旧指针存 `recovery/previous.json` →
 同目录临时文件原子替换 `vault.json` → 回读确认 → 返回已提交 revision。替换之前失败只影响暂存或无引用对象，旧指针不变；
