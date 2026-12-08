@@ -41,3 +41,10 @@ js/testing/
 __audit*
 __dispatch*
 .github/workflows/release.yml
+.qoder/
+/交接-与MyBookShelf关系及解耦重构须知.md
+
+# 调度引擎棒回报归档与测试产物（六件套落地件，收口不清 .sandbox/dispatch/）
+.sandbox/
+test-results/
+playwright-report/
