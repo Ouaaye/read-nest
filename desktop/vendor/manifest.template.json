@@ -1,0 +1,65 @@
+{
+  "schemaVersion": 1,
+  "status": "TEMPLATE-NOT-DOWNLOADED",
+  "note": "模板：本轮未下载、未安装、未产生任何 vendor 字节。安装轮执行 scripts/stage-vendor.ps1 后，PENDING 字段必须换成实测值；foliate 需按 pinnedCommit 整树下载后逐文件登记。",
+  "vendorRoot": "desktop/vendor",
+  "mountPrefix": "/vendor/",
+  "entries": [
+    {
+      "id": "vue",
+      "localPath": "vue/vue.global.prod.js",
+      "source": "npm:vue",
+      "pinnedVersion": "3.5.13",
+      "sourceFile": "node_modules/vue/dist/vue.global.prod.js",
+      "requiredBy": "js/app.js 读取 globalThis.Vue（替换 index.html:15 的远程运行时）",
+      "expectedLicense": "MIT",
+      "sha256": "PENDING",
+      "bytes": "PENDING"
+    },
+    {
+      "id": "jszip",
+      "localPath": "jszip/jszip.min.js",
+      "source": "npm:jszip",
+      "pinnedVersion": "3.10.1",
+      "sourceFile": "node_modules/jszip/dist/jszip.min.js",
+      "requiredBy": "js/core/file-importer.js 优先取 globalThis.JSZip，避免回落远程 ESM",
+      "expectedLicense": "MIT",
+      "sha256": "PENDING",
+      "bytes": "PENDING"
+    },
+    {
+      "id": "pdfjs",
+      "localPath": "pdfjs/pdf.min.mjs",
+      "source": "npm:pdfjs-dist",
+      "pinnedVersion": "4.4.168",
+      "sourceFile": "node_modules/pdfjs-dist/build/pdf.min.mjs",
+      "requiredBy": "js/core/pdf-adapter.js 的 loadPdfJs 复用 window.pdfjsLib",
+      "expectedLicense": "Apache-2.0",
+      "sha256": "PENDING",
+      "bytes": "PENDING"
+    },
+    {
+      "id": "pdfjs-worker",
+      "localPath": "pdfjs/pdf.worker.min.mjs",
+      "source": "npm:pdfjs-dist",
+      "pinnedVersion": "4.4.168",
+      "sourceFile": "node_modules/pdfjs-dist/build/pdf.worker.min.mjs",
+      "requiredBy": "与 pdf.min.mjs 同版本的 Worker，由桌面 bootstrap 预置 workerSrc",
+      "expectedLicense": "Apache-2.0",
+      "sha256": "PENDING",
+      "bytes": "PENDING"
+    },
+    {
+      "id": "foliate",
+      "localPath": "foliate/",
+      "source": "git:johnfactotum/foliate-js",
+      "pinnedCommit": "78914aef4466eb960965702401634c2cb348e9b1",
+      "sourceFile": "整棵源码树（含 view.js、overlayer.js 及其相对导入与自带 vendor 子目录）",
+      "requiredBy": "js/core/foliate-adapter.js 与 js/core/file-importer.js 的动态 import(CDN base + 模块名)",
+      "expectedLicense": "MIT",
+      "sha256": "PENDING",
+      "bytes": "PENDING",
+      "notes": "树内若仍有绝对 CDN 引用，必须在 desktop/src/renderer/index.html 的导入映射中补条目，否则会被 CSP 拒绝并以 FOLIATE_LOAD_FAILED 收场。"
+    }
+  ]
+}

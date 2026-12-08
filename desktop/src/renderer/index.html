@@ -1,0 +1,40 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>ReadNest</title>
+    <!-- 导入映射：把 js/ 内写死的 CDN 模块 URL 指到本地 vendor，树内相对导入随之落到同一目录。
+         若映射未生效，被映射的 https 动态 import 会被 CSP script-src 拒绝并以可观测错误收场，
+         远程可执行脚本在任何情况下都不会运行。 -->
+    <script type="importmap">
+    {
+        "imports": {
+            "https://cdn.jsdelivr.net/gh/johnfactotum/foliate-js@78914aef4466eb960965702401634c2cb348e9b1/view.js": "/vendor/foliate/view.js",
+            "https://cdn.jsdelivr.net/gh/johnfactotum/foliate-js@78914aef4466eb960965702401634c2cb348e9b1/overlayer.js": "/vendor/foliate/overlayer.js",
+            "https://cdnjs.cloudflare.com/ajax/libs/pdf.js/4.4.168/pdf.min.mjs": "/vendor/pdfjs/pdf.min.mjs",
+            "https://cdn.jsdelivr.net/npm/pdfjs-dist@4.4.168/build/pdf.min.mjs": "/vendor/pdfjs/pdf.min.mjs",
+            "https://unpkg.com/pdfjs-dist@4.4.168/build/pdf.min.mjs": "/vendor/pdfjs/pdf.min.mjs"
+        }
+    }
+    </script>
+    <!-- Tailwind：桌面侧由锁定版 CLI 离线生成，替换 index.html:11 的远程运行时 -->
+    <link rel="stylesheet" href="/generated/tailwind.css">
+    <!-- 系统双域主题样式与字体系统 -->
+    <link rel="stylesheet" href="/css/themes.css">
+    <!-- Vue 3 全局构建（含运行时与模板编译器），替换 index.html:15 的远程运行时 -->
+    <script src="/vendor/vue/vue.global.prod.js"></script>
+    <!-- JSZip：js/core/file-importer.js 优先复用 globalThis.JSZip，避免回落到远程 ESM -->
+    <script src="/vendor/jszip/jszip.min.js"></script>
+</head>
+
+<body class="theme-shelf-light antialiased">
+    <!-- Vue 3 根挂载容器 -->
+    <div id="app"></div>
+
+    <!-- 桌面入口：先完成本地运行资源装配，再加载网页树应用总装入口 -->
+    <script type="module" src="./entry.mjs"></script>
+</body>
+
+</html>

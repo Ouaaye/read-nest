@@ -1,0 +1,22 @@
+{
+  "name": "readnest-desktop",
+  "version": "0.1.0",
+  "private": true,
+  "description": "ReadNest 桌面壳（阶段 1）：Main/Preload/Renderer 隔离壳与本地运行资源声明。本轮未执行安装。",
+  "license": "UNLICENSED",
+  "main": "src/main/main.cjs",
+  "scripts": {
+    "start": "electron .",
+    "build:css": "powershell -NoProfile -ExecutionPolicy Bypass -File ./scripts/build-css.ps1",
+    "stage:vendor": "powershell -NoProfile -ExecutionPolicy Bypass -File ./scripts/stage-vendor.ps1",
+    "package": "electron-packager . ReadNest --platform=win32 --arch=x64 --out=out --overwrite"
+  },
+  "devDependencies": {
+    "@electron/packager": "18.3.5",
+    "electron": "33.2.0",
+    "jszip": "3.10.1",
+    "pdfjs-dist": "4.4.168",
+    "tailwindcss": "3.4.15",
+    "vue": "3.5.13"
+  }
+}

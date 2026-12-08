@@ -1,0 +1,9 @@
+/*
+ * 桌面侧 Tailwind 入口样式。
+ * 由 `scripts/build-css.ps1` 用锁定版 Tailwind CLI 离线编译为 `src/renderer/generated/tailwind.css`。
+ * 本轮未执行生成；generated/ 目录与产物不存在属预期（NOT-RUN）。
+ */
+
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
