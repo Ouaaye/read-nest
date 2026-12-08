@@ -91,6 +91,36 @@
 
 调用方约定：跨 IPC 的值必须是 `deepToRaw()` 之后的快照，否则结构化克隆直接 `DataCloneError`（预加载脚本已注明）。
 
+## 5.1 阶段 2：金库原子提交与导入（R003）
+
+| 路径 | 职责 |
+| --- | --- |
+| `src/main/vault/vault-paths.cjs` | 金库布局、摘要/格式校验、由摘要生成的受控路径解析 |
+| `src/main/vault/vault-schema.cjs` | 指针 / 清单 / 记录 / 笔记结构校验与 JSON 快照 |
+| `src/main/vault/vault-fs.cjs` | 独占暂存写入、大小与哈希校验、不可变对象发布、同目录临时文件原子替换 |
+| `src/main/vault/vault-commit.cjs` | §2 提交时序唯一提交点，区分「未提交」与「结果未知」 |
+| `src/main/vault/vault-reducer.cjs` | 命令 → 下一份不可变清单的纯函数推演 |
+| `src/main/vault/vault-store.cjs` | 绑定准入、启动核验、串行写队列、只读故障态、固定 revision 读取 |
+| `src/main/vault/vault-guard.cjs` | 首开准入判定与全部拒绝分支 |
+| `src/main/vault/vault-lock.cjs` | 应用资料目录下的金库写锁（同一金库单一写者） |
+| `src/main/vault/vault-ipc.cjs` | 金库窄通道：绑定/书架/导入/覆盖/打开结果/进度/日志/笔记/范围读取 |
+| `src/main/identity/book-identity.cjs` | 身份三层：`bookId`（固定 SHA）、`recordId`、版本 ID 与冲突槽 |
+| `src/main/import/import-flow.cjs` | §3 导入、重复与覆盖流程 |
+| `src/main/source-registry.cjs` | 只读书源令牌，渲染进程拿不到路径 |
+| `src/main/progress-coalescer.cjs` | 进度写入合并，仅提交后才宣布持久化成功 |
+| `src/main/ipc-sender.cjs` | 来源校验共享实现（内存存储通道与金库通道共用） |
+
+提交时序（`vault-commit.cjs` 内 `commitTransaction`，逐条注释对应 §2）：序列化命令并检查 revision → 同卷独占暂存 →
+UTF-8 写入 + 大小/哈希校验 + 句柄刷新关闭 → 先发布不可变对象 → 再发布不可变清单 → 旧指针存 `recovery/previous.json` →
+同目录临时文件原子替换 `vault.json` → 回读确认 → 返回已提交 revision。替换之前失败只影响暂存或无引用对象，旧指针不变；
+替换之后回读失败记 `commit-outcome-unknown` 并停写，改报「结果未知」，不得声称旧版未改。
+
+绑定与启动：`readnest:vault:choose` 经 `vault-guard` 准入后才加锁；空目录/初始化中断会补完 revision 1 再写机器绑定。
+机器配置（`%LOCALAPPDATA%/ReadNest/config/app-config.json`）记录金库根与 `vaultId`；启动时按它恢复绑定并核验，
+标识不符、指针/清单/引用缺失或损坏一律进入只读故障态，不静默回滚、不自动新建空库。
+
+渲染侧边界：本轮只交付 Main 侧与窄 IPC；`js/` 一行未改，渲染侧尚未接线到金库通道。
+
 ## 6. 动态类覆盖（替换 Tailwind CDN 的关键风险）
 
 离线 Tailwind 只扫描静态文本，动态拼接的类名会丢。审计结论：`js/` 内**没有任何 Tailwind 工具类被动态拼接**，

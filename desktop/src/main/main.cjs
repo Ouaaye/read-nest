@@ -13,13 +13,27 @@
 'use strict';
 
 const path = require('node:path');
+const { randomUUID } = require('node:crypto');
 const { app, BrowserWindow, ipcMain, protocol, session } = require('electron');
 
 const { APP_ORIGIN, registerAppSchemePrivileges, registerAppSchemeHandler } = require('./app-scheme.cjs');
 const { applySessionSecurityPolicy, attachWebContentsGuards } = require('./security-policy.cjs');
-const { resolveAppDataRoot, ensureAppDataSkeleton } = require('./app-data-paths.cjs');
+const {
+    resolveAppDataRoot,
+    ensureAppDataSkeleton,
+    readMachineConfig,
+    writeMachineConfig,
+    MACHINE_CONFIG_SCHEMA_VERSION,
+} = require('./app-data-paths.cjs');
 const { registerIpcHandlers } = require('./ipc-registry.cjs');
 const { createMemoryStore } = require('./storage/memory-store.cjs');
+const { createVaultStore } = require('./vault/vault-store.cjs');
+const { createSourceRegistry } = require('./source-registry.cjs');
+const { createProgressCoalescer } = require('./progress-coalescer.cjs');
+const { createImportFlow } = require('./import/import-flow.cjs');
+const { COMMAND_TYPES } = require('./vault/vault-reducer.cjs');
+const { createVaultFs } = require('./vault/vault-fs.cjs');
+const { registerVaultIpcHandlers } = require('./vault/vault-ipc.cjs');
 
 /** 桌面壳根目录（`desktop/`）。 */
 const DESKTOP_ROOT = path.resolve(__dirname, '..', '..');
@@ -33,16 +47,45 @@ const PRELOAD_PATH = path.join(DESKTOP_ROOT, 'src', 'preload', 'preload.cjs');
 /** 主窗口入口 URL。 */
 const ENTRY_URL = `${APP_ORIGIN}/index.html`;
 
-/** 阶段 1 的临时存储适配器；只存在于本进程内存。 */
+/** 桌面壳的临时存储适配器；只存在于本进程内存（渲染侧尚未接线，见 desktop/README.md）。 */
 const memoryStore = createMemoryStore();
+
+/** 金库文件原语；可注入文件系统与重试参数。 */
+const vaultFs = createVaultFs();
+
+/** 金库会话：Main 唯一写者，命令串行，启动核验与只读故障态。 */
+const vaultStore = createVaultStore({ vaultFs });
+
+/** 只读书源登记表：把用户选择的路径换成进程内令牌。 */
+const sourceRegistry = createSourceRegistry();
+
+/** 导入/重复/覆盖流程。 */
+const importFlow = createImportFlow({ store: vaultStore, vaultFs, sourceRegistry });
+
+/** 进度合并器：频繁保存合并成一次提交，提交后才宣布持久化成功。 */
+const progressCoalescer = createProgressCoalescer({
+    commit: (updates) => vaultStore.runCommand({
+        type: COMMAND_TYPES.SAVE_PROGRESS,
+        operationId: `op_${randomUUID().replace(/-/g, '')}`,
+        expectedRevision: vaultStore.currentRevision(),
+        payload: { updates },
+    }),
+});
 
 /** @type {Object|null} 主窗口；第二个实例与 IPC 校验都依赖它。 */
 let mainWindow = null;
 
+/** @type {string|null} 解析一次并复用的应用资料根。 */
+let appDataRoot = null;
+
+/** @type {boolean} 退出清理是否已开始；防止 before-quit 重入。 */
+let shutdownComplete = false;
+
 registerAppSchemePrivileges(protocol);
 
 try {
-    app.setPath('userData', resolveAppDataRoot());
+    appDataRoot = resolveAppDataRoot();
+    app.setPath('userData', appDataRoot);
 } catch (error) {
     console.error('[desktop] 应用资料路径不可用，退出。', error);
     app.exit(1);
@@ -60,7 +103,85 @@ function getRuntimeInfo() {
         platform: process.platform,
         storageAdapter: memoryStore.id,
         storageKeys: [...memoryStore.allowedKeys],
+        vault: vaultStore.status(),
     };
+}
+
+/**
+ * 把已通过准入的金库绑定写进机器配置；写失败不阻断本次绑定，但要留可观测日志。
+ * 机器配置只在应用资料目录，不随金库备份；真实书库路径只在本机配置里。
+ * @param {Object} status 绑定后的状态摘要。
+ * @returns {{ok: boolean, reason?: string}} 持久化结果。
+ */
+function persistVaultBinding(status) {
+    const current = readMachineConfig(appDataRoot);
+    // 事务性：损坏或不可读的机器配置不得当成空配置整体覆盖，否则会静默丢掉既有绑定与集成配置。
+    if (!current.ok && current.reason !== 'missing') {
+        console.error('[desktop] 机器配置不可用（' + current.reason + '），本次绑定只保留在内存，未写入磁盘。');
+        return { ok: false, reason: current.reason };
+    }
+    const base = current.ok ? current.value : {};
+    const next = {
+        ...base,
+        schemaVersion: MACHINE_CONFIG_SCHEMA_VERSION,
+        // 金库根属机器绑定，只在应用资料里；它不进金库、不随备份走。
+        vault: {
+            vaultId: status.vaultId,
+            revision: status.revision,
+            root: status.vaultRoot,
+            boundAt: new Date().toISOString(),
+        },
+    };
+    const written = writeMachineConfig(appDataRoot, next);
+    if (!written.ok) {
+        console.error(`[desktop] 金库绑定未能写入机器配置：${written.reason}`);
+    }
+    return written;
+}
+
+/**
+ * 启动时按机器配置恢复金库绑定：只做核验与只读故障识别，失败不静默重建。
+ * 路径被替换成另一个金库（vaultId 不符）时释放锁并保持未绑定，把决定权留给用户。
+ * @returns {{ok: boolean, state?: string, code?: string, reason?: string}} 恢复结果。
+ */
+function restoreVaultBinding() {
+    const config = readMachineConfig(appDataRoot);
+    if (!config.ok) {
+        if (config.reason !== 'missing') {
+            console.error('[desktop] 机器配置不可用，跳过金库恢复绑定：' + config.reason);
+        }
+        return { ok: false, reason: config.reason };
+    }
+    const saved = config.value.vault;
+    if (!saved || typeof saved.root !== 'string' || !saved.root) return { ok: false, reason: 'no-binding' };
+
+    const bound = vaultStore.bind({ root: saved.root, appDataRoot, installRoots: [DESKTOP_ROOT, appDataRoot] });
+    if (!bound.ok) {
+        console.error('[desktop] 恢复金库绑定被拒绝：' + bound.code + ' ' + bound.message);
+        return { ok: false, code: bound.code, reason: bound.message };
+    }
+    if (saved.vaultId && bound.value.vaultId && saved.vaultId !== bound.value.vaultId) {
+        console.error('[desktop] 该路径上的金库标识与绑定记录不符，已释放锁并保持未绑定。');
+        vaultStore.close();
+        return { ok: false, code: 'binding-vault-mismatch', reason: 'vault-id-mismatch' };
+    }
+    if (bound.value.state === 'uninitialized') {
+        // 上次初始化在指针落位前中断；启动时补完 revision 1，而不是带着半成品继续跑。
+        return vaultStore.initialize()
+            .then(() => ({ ok: true, state: 'ready' }))
+            .catch((error) => {
+                console.error('[desktop] 恢复绑定时初始化失败：' + (error?.code || error?.message || error));
+                vaultStore.close();
+                return { ok: false, code: error?.code || 'init-failed', reason: error?.message };
+            });
+    }
+    if (bound.value.state === 'fault') {
+        // 指针/清单/引用核验失败：保持只读故障态，写路径一律拒绝，等用户决定用哪个版本。
+        console.error('[desktop] 金库进入只读故障态：' + JSON.stringify(bound.value.fault));
+        return { ok: true, state: 'fault' };
+    }
+    console.log('[desktop] 已恢复金库绑定，revision=' + bound.value.revision);
+    return { ok: true, state: bound.value.state };
 }
 
 /**
@@ -99,6 +220,22 @@ async function startDesktopShell() {
     registerAppSchemeHandler({ protocol, repoRoot: REPO_ROOT, desktopRoot: DESKTOP_ROOT });
     applySessionSecurityPolicy(session.defaultSession);
     registerIpcHandlers({ ipcMain, getMainWindow: () => mainWindow, memoryStore, getRuntimeInfo });
+    registerVaultIpcHandlers({
+        ipcMain,
+        getMainWindow: () => mainWindow,
+        services: {
+            appDataRoot,
+            store: vaultStore,
+            sourceRegistry,
+            importFlow,
+            coalescer: progressCoalescer,
+            persistBinding: persistVaultBinding,
+            installRoots: [DESKTOP_ROOT, appDataRoot],
+        },
+    });
+
+    // 绑定要在窗口可用之前恢复：渲染侧第一次取状态时就应看到已核验的金库（或明确的只读故障）。
+    await Promise.resolve(restoreVaultBinding());
 
     mainWindow = createMainWindow();
     mainWindow.on('closed', () => {
@@ -117,6 +254,23 @@ if (!app.requestSingleInstanceLock()) {
     });
     app.on('web-contents-created', (_event, contents) => attachWebContentsGuards(contents));
     app.on('window-all-closed', () => app.quit());
+    // 退出前先刷新进度、再放锁：提交要在金库可写时完成，失败只记可观测日志，不伪装成已保存。
+    app.on('before-quit', (event) => {
+        if (shutdownComplete) return;
+        event.preventDefault();
+        shutdownComplete = true;
+        progressCoalescer.flushNow()
+            .catch((error) => {
+                console.error(`[desktop] 退出前进度刷新失败：${error?.code || error?.message || error}`);
+            })
+            .then(() => {
+                const released = vaultStore.close();
+                if (released && released !== 'released' && released !== 'not-locked') {
+                    console.error(`[desktop] 金库锁释放异常：${released}`);
+                }
+                app.quit();
+            });
+    });
     app.whenReady()
         .then(startDesktopShell)
         .catch((error) => {

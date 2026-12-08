@@ -1,0 +1,356 @@
+/**
+ * @module desktop/main/vault/vault-ipc
+ * @description 金库相关的窄 IPC 通道：绑定、书架、只读副本范围读取、导入/覆盖、打开结果、进度、日志与笔记。
+ *
+ * 输入：`registerVaultIpcHandlers({ ipcMain, getMainWindow, services })`；`services` 由 Main 装配。
+ * 输出：每个通道返回 `{ ok: true, value }` 或 `{ ok: false, code, message }`；错误码不跨 IPC 丢失。
+ * 副作用：注册 IPC 处理器；`choose` 打开系统目录选择器；拒绝与失败写一条可观测日志（不含机器绝对路径）。
+ * 边界：没有通用通道、没有文件路径参数；渲染进程只能拿书源令牌与记录键，路径校验与文件选择都在 Main；
+ * 失败信封只回稳定码与可展示文案，`detail` 里的绝对路径只留在 Main 日志，不跨进程外泄。
+ */
+
+'use strict';
+
+const { dialog } = require('electron');
+
+const { assertTrustedSender } = require('../ipc-sender.cjs');
+const { VAULT_ERROR_CODES, isVaultError } = require('./vault-errors.cjs');
+const { assertSha256Hex } = require('./vault-paths.cjs');
+const { COMMAND_TYPES } = require('./vault-reducer.cjs');
+const { IMPORT_INTENTS } = require('../import/import-flow.cjs');
+
+/** 金库通道表；`src/preload/preload.cjs` 内联同一份常量。 */
+const VAULT_CHANNELS = Object.freeze({
+    CHOOSE: 'readnest:vault:choose',
+    CLOSE: 'readnest:vault:close',
+    STATUS: 'readnest:vault:status',
+    SHELF: 'readnest:vault:shelf',
+    SELECT_SOURCE: 'readnest:vault:select-source',
+    IMPORT: 'readnest:vault:import',
+    CONFIRM_OVERWRITE: 'readnest:vault:confirm-overwrite',
+    OPEN_OUTCOME: 'readnest:vault:open-outcome',
+    SAVE_PROGRESS: 'readnest:vault:save-progress',
+    FLUSH_PROGRESS: 'readnest:vault:flush-progress',
+    APPEND_LOG: 'readnest:vault:append-log',
+    WRITE_NOTE: 'readnest:vault:write-note',
+    READ_NOTES: 'readnest:vault:read-notes',
+    READ_SOURCE: 'readnest:vault:read-source',
+});
+
+/** 书源选择器只放行首版支持的格式；其余扩展名在 Main 就拒绝。 */
+const SOURCE_FILTERS = Object.freeze([
+    { name: '电子书', extensions: ['epub', 'mobi', 'azw3', 'txt', 'fb2', 'pdf'] },
+]);
+
+/** 书架投影字段；笔记正文不随书架列表下发，避免一次把整库笔记推过 IPC。 */
+const SHELF_FIELDS = Object.freeze([
+    'recordId',
+    'bookId',
+    'title',
+    'author',
+    'format',
+    'versionId',
+    'status',
+    'position',
+    'createdAt',
+    'updatedAt',
+]);
+
+/**
+ * @param {string} code 稳定失败码。
+ * @param {string} message 可展示文案。
+ * @returns {{ok: false, code: string, message: string}} 失败信封。
+ */
+function failure(code, message) {
+    return { ok: false, code, message };
+}
+
+/**
+ * 把内部错误折成安全信封；绝对路径等诊断只写 Main 日志。
+ * 状态类错误（停写/故障）不回显可展示文案之外的结构化 detail，避免把本机路径带出 Main。
+ * @param {string} channel 通道名，用于日志定位。
+ * @param {unknown} error 捕获的错误。
+ * @returns {{ok: false, code: string, message: string}} 失败信封。
+ */
+function toFailure(channel, error) {
+    const code = isVaultError(error) ? error.code : 'internal-error';
+    const message = error?.message || '未知错误。';
+    console.error(`[ipc:vault] ${channel} 失败：${code} ${message}`, isVaultError(error) ? error.detail : undefined);
+    return failure(code, message);
+}
+
+/**
+ * @param {unknown} payload 调用载荷。
+ * @returns {boolean} 是否为普通对象。
+ */
+function isPlainPayload(payload) {
+    return Boolean(payload) && typeof payload === 'object' && !Array.isArray(payload);
+}
+
+/**
+ * @param {unknown} value 待校验记录键。
+ * @returns {string} 记录键。
+ * @throws {Error} 非法时抛 `invalid-argument`。
+ */
+function requireRecordId(value) {
+    if (typeof value !== 'string' || !value) throw asVaultError('记录键必须是非空字符串。');
+    return value;
+}
+
+/**
+ * @param {unknown} value 待校验版本 ID。
+ * @returns {string} 版本 ID。
+ * @throws {Error} 非法时抛 `invalid-argument`。
+ */
+function requireVersionId(value) {
+    if (typeof value !== 'string' || value.lastIndexOf(':') <= 0) throw asVaultError('版本 ID 形态非法。');
+    return value;
+}
+
+/**
+ * @param {string} message 可展示文案。
+ * @returns {Error} 带 `invalid-argument` 的 `DesktopVaultError`。
+ */
+function asVaultError(message) {
+    return vaultError(VAULT_ERROR_CODES.INVALID_ARGUMENT, message);
+}
+
+/**
+ * @param {string} code 稳定错误码。
+ * @param {string} message 可展示文案。
+ * @returns {Error} 带指定稳定码的 `DesktopVaultError`。
+ */
+function vaultError(code, message) {
+    const error = new Error(message);
+    error.name = 'DesktopVaultError';
+    error.code = code;
+    return error;
+}
+
+/**
+ * 把一条记录投影成书架条目。
+ * @param {Object} record 活动记录。
+ * @returns {Object} 只含 `SHELF_FIELDS` 的普通对象。
+ */
+function projectShelfEntry(record) {
+    const entry = {};
+    for (const field of SHELF_FIELDS) entry[field] = record[field] === undefined ? null : record[field];
+    entry.noteCount = Array.isArray(record.notes) ? record.notes.filter((note) => !note.isDeleted).length : 0;
+    return entry;
+}
+
+/**
+ * 注册金库通道。
+ * @param {{ipcMain: Object, getMainWindow: Function, services: Object}} options 依赖。
+ * @returns {void}
+ */
+function registerVaultIpcHandlers({ ipcMain, getMainWindow, services }) {
+    const { store, sourceRegistry, importFlow, coalescer, installRoots = [] } = services;
+    // 应用资料根在 Main 启动时已解析一次；这里只复用，避免二次解析与启动路径不一致。
+    const appDataRoot = services.appDataRoot;
+    if (typeof appDataRoot !== 'string' || !appDataRoot) {
+        throw new Error('[ipc:vault] 缺少应用资料根，拒绝注册金库通道。');
+    }
+    const persistBinding = services.persistBinding || (() => ({ ok: false, message: 'binding-not-configured' }));
+
+    /**
+     * @param {string} channel 通道名。
+     * @param {Function} handler 处理函数。
+     * @returns {void}
+     */
+    function handle(channel, handler) {
+        ipcMain.handle(channel, async (event, payload) => {
+            const sender = assertTrustedSender(event, getMainWindow);
+            if (!sender.ok) {
+                console.error(`[ipc:vault] 拒绝 ${channel}：${sender.message}`);
+                return sender;
+            }
+            try {
+                return { ok: true, value: await handler(payload) };
+            } catch (error) {
+                return toFailure(channel, error);
+            }
+        });
+    }
+
+    handle(VAULT_CHANNELS.STATUS, () => store.status());
+
+    handle(VAULT_CHANNELS.CHOOSE, async () => {
+        const window = getMainWindow();
+        if (!window || window.isDestroyed()) throw asVaultError('主窗口不可用。');
+        const picked = await dialog.showOpenDialog(window, {
+            title: '选择金库目录',
+            properties: ['openDirectory', 'createDirectory'],
+        });
+        if (picked.canceled || picked.filePaths.length !== 1) {
+            return { state: 'canceled', bound: false };
+        }
+        // 候选目录会先过 guard（空目录/已验证本方案金库/拒绝分支），只有准入通过才会绑定与落盘。
+        const bound = store.bind({ root: picked.filePaths[0], appDataRoot, installRoots });
+        if (!bound.ok) return { state: 'rejected', bound: false, code: bound.code, message: bound.message };
+        if (bound.value.state === 'fault') {
+            return { state: 'fault', bound: true, status: bound.value };
+        }
+        // 空目录/上次初始化中断：所有引用落盘后发布 revision 1 指针，随后才写机器绑定。
+        const initialized = await store.initialize().catch((error) => {
+            // 初始化没成立：不留下「已绑定但未初始化」的半开锁，交回未绑定，用户可重选目录。
+            store.close();
+            throw error;
+        });
+        const status = { ...store.status(), alreadyInitialized: initialized.alreadyInitialized };
+        // 绑定记录含本机金库根，只写机器配置；回给渲染进程的 status 不含任何绝对路径。
+        persistBinding({ ...status, vaultRoot: store.vaultRoot() });
+        return { state: status.state, bound: true, status };
+    });
+
+    handle(VAULT_CHANNELS.CLOSE, () => ({ released: store.close() }));
+
+    handle(VAULT_CHANNELS.SHELF, () => {
+        const manifest = store.readManifest();
+        return {
+            status: store.status(),
+            books: manifest ? manifest.books.map(projectShelfEntry) : [],
+        };
+    });
+
+    handle(VAULT_CHANNELS.SELECT_SOURCE, async () => {
+        const window = getMainWindow();
+        if (!window || window.isDestroyed()) throw asVaultError('主窗口不可用。');
+        const picked = await dialog.showOpenDialog(window, {
+            title: '选择要导入的书',
+            properties: ['openFile'],
+            filters: SOURCE_FILTERS,
+        });
+        if (picked.canceled || picked.filePaths.length !== 1) return { canceled: true };
+        const registered = sourceRegistry.register({ filePath: picked.filePaths[0] });
+        // 拒绝要带稳定码穿过信封，否则渲染侧只能看到「成功但没拿到令牌」。
+        if (!registered.ok) throw vaultError(registered.code, registered.message);
+        return { canceled: false, ok: true, value: registered.value };
+    });
+
+    handle(VAULT_CHANNELS.IMPORT, async (payload) => {
+        if (!isPlainPayload(payload)) throw asVaultError('导入载荷必须是对象。');
+        if (!IMPORT_INTENTS.includes(payload.intent)) throw asVaultError('未登记的导入意图。');
+        if (typeof payload.sourceToken !== 'string' || !payload.sourceToken) throw asVaultError('缺少书源令牌。');
+        if (payload.parse !== undefined && payload.parse !== null && typeof payload.parse !== 'object') {
+            throw asVaultError('解析结果必须是对象。');
+        }
+        return importFlow.startImport({
+            sourceToken: payload.sourceToken,
+            intent: payload.intent,
+            parse: payload.parse || undefined,
+            parseError: payload.parseError || undefined,
+        });
+    });
+
+    handle(VAULT_CHANNELS.CONFIRM_OVERWRITE, async (payload) => {
+        if (!isPlainPayload(payload)) throw asVaultError('覆盖确认载荷必须是对象。');
+        if (typeof payload.confirmationId !== 'string' || !payload.confirmationId) throw asVaultError('缺少确认 ID。');
+        if (typeof payload.decision !== 'string' || !payload.decision) throw asVaultError('缺少确认决定。');
+        return importFlow.confirmOverwrite({
+            confirmationId: payload.confirmationId,
+            decision: payload.decision,
+            expectedTargetVersionId: requireVersionId(payload.expectedTargetVersionId),
+            expectedNewSourceSha256: assertSha256Hex(payload.expectedNewSourceSha256, 'expectedNewSourceSha256'),
+        });
+    });
+
+    handle(VAULT_CHANNELS.OPEN_OUTCOME, async (payload) => {
+        if (!isPlainPayload(payload)) throw asVaultError('打开结果载荷必须是对象。');
+        if (typeof payload.opened !== 'boolean') throw asVaultError('打开结果缺少布尔标志。');
+        return importFlow.reportOpenOutcome({
+            recordId: requireRecordId(payload.recordId),
+            versionId: requireVersionId(payload.versionId),
+            opened: payload.opened,
+        });
+    });
+
+    handle(VAULT_CHANNELS.SAVE_PROGRESS, (payload) => {
+        if (!isPlainPayload(payload)) throw asVaultError('进度载荷必须是对象。');
+        if (payload.position !== null && typeof payload.position !== 'object') throw asVaultError('位置必须是对象或 null。');
+        return coalescer.submit({
+            recordId: requireRecordId(payload.recordId),
+            versionId: requireVersionId(payload.versionId),
+            position: payload.position === undefined ? null : payload.position,
+        });
+    });
+
+    handle(VAULT_CHANNELS.FLUSH_PROGRESS, () => coalescer.flushNow().then(() => ({ flushed: true })));
+
+    handle(VAULT_CHANNELS.APPEND_LOG, (payload) => {
+        if (!isPlainPayload(payload)) throw asVaultError('日志载荷必须是对象。');
+        if (!Array.isArray(payload.entries) || payload.entries.length === 0) throw asVaultError('日志条目不能为空。');
+        return store.runCommand({
+            type: COMMAND_TYPES.APPEND_LOG,
+            operationId: requireOperationId(payload.operationId),
+            expectedRevision: store.currentRevision(),
+            payload: {
+                recordId: requireRecordId(payload.recordId),
+                versionId: requireVersionId(payload.versionId),
+                entries: payload.entries,
+            },
+        });
+    });
+
+    handle(VAULT_CHANNELS.WRITE_NOTE, (payload) => {
+        if (!isPlainPayload(payload)) throw asVaultError('笔记载荷必须是对象。');
+        if (!isPlainPayload(payload.note)) throw asVaultError('笔记必须是对象。');
+        return store.runCommand({
+            type: COMMAND_TYPES.WRITE_NOTE,
+            operationId: requireOperationId(payload.operationId),
+            expectedRevision: store.currentRevision(),
+            payload: {
+                recordId: requireRecordId(payload.recordId),
+                versionId: requireVersionId(payload.versionId),
+                note: payload.note,
+            },
+        });
+    });
+
+    handle(VAULT_CHANNELS.READ_NOTES, (payload) => {
+        if (!isPlainPayload(payload)) throw asVaultError('笔记查询载荷必须是对象。');
+        const record = store.readRecord(requireRecordId(payload.recordId));
+        const versionId = requireVersionId(payload.versionId);
+        return {
+            recordId: record.recordId,
+            versionId,
+            notes: record.notes.filter((note) => note.versionId === versionId),
+        };
+    });
+
+    handle(VAULT_CHANNELS.READ_SOURCE, (payload) => {
+        if (!isPlainPayload(payload)) throw asVaultError('读取载荷必须是对象。');
+        const range = store.readSourceRange({
+            recordId: requireRecordId(payload.recordId),
+            versionId: requireVersionId(payload.versionId),
+            offset: payload.offset,
+            length: payload.length,
+        });
+        return {
+            offset: range.offset,
+            length: range.length,
+            totalBytes: range.totalBytes,
+            sha256: range.sha256,
+            format: range.format,
+            base64: range.bytes.toString('base64'),
+        };
+    });
+}
+
+/**
+ * @param {unknown} value 待校验操作 ID。
+ * @returns {string} 操作 ID。
+ * @throws {Error} 非法时抛 `invalid-argument`。
+ */
+function requireOperationId(value) {
+    if (typeof value !== 'string' || !/^op_[A-Za-z0-9_-]+$/.test(value)) throw asVaultError('操作 ID 形态非法。');
+    return value;
+}
+
+module.exports = {
+    VAULT_CHANNELS,
+    SOURCE_FILTERS,
+    SHELF_FIELDS,
+    projectShelfEntry,
+    registerVaultIpcHandlers,
+};

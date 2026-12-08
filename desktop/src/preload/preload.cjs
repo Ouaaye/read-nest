@@ -22,10 +22,44 @@ const CHANNELS = Object.freeze({
     STORAGE_WRITE: 'readnest:storage:write',
 });
 
+/** 金库通道；与 `src/main/vault/vault-ipc.cjs` 的 `VAULT_CHANNELS` 逐字一致。 */
+const VAULT_CHANNELS = Object.freeze({
+    CHOOSE: 'readnest:vault:choose',
+    CLOSE: 'readnest:vault:close',
+    STATUS: 'readnest:vault:status',
+    SHELF: 'readnest:vault:shelf',
+    SELECT_SOURCE: 'readnest:vault:select-source',
+    IMPORT: 'readnest:vault:import',
+    CONFIRM_OVERWRITE: 'readnest:vault:confirm-overwrite',
+    OPEN_OUTCOME: 'readnest:vault:open-outcome',
+    SAVE_PROGRESS: 'readnest:vault:save-progress',
+    FLUSH_PROGRESS: 'readnest:vault:flush-progress',
+    APPEND_LOG: 'readnest:vault:append-log',
+    WRITE_NOTE: 'readnest:vault:write-note',
+    READ_NOTES: 'readnest:vault:read-notes',
+    READ_SOURCE: 'readnest:vault:read-source',
+});
+
 contextBridge.exposeInMainWorld('readnestDesktop', {
     getRuntimeInfo: () => ipcRenderer.invoke(CHANNELS.RUNTIME_INFO),
     storage: {
         read: (key) => ipcRenderer.invoke(CHANNELS.STORAGE_READ, { key }),
         write: (key, value) => ipcRenderer.invoke(CHANNELS.STORAGE_WRITE, { key, value }),
+    },
+    vault: {
+        choose: () => ipcRenderer.invoke(VAULT_CHANNELS.CHOOSE),
+        close: () => ipcRenderer.invoke(VAULT_CHANNELS.CLOSE),
+        status: () => ipcRenderer.invoke(VAULT_CHANNELS.STATUS),
+        shelf: () => ipcRenderer.invoke(VAULT_CHANNELS.SHELF),
+        selectSource: () => ipcRenderer.invoke(VAULT_CHANNELS.SELECT_SOURCE),
+        import: (request) => ipcRenderer.invoke(VAULT_CHANNELS.IMPORT, request),
+        confirmOverwrite: (request) => ipcRenderer.invoke(VAULT_CHANNELS.CONFIRM_OVERWRITE, request),
+        reportOpenOutcome: (request) => ipcRenderer.invoke(VAULT_CHANNELS.OPEN_OUTCOME, request),
+        saveProgress: (request) => ipcRenderer.invoke(VAULT_CHANNELS.SAVE_PROGRESS, request),
+        flushProgress: () => ipcRenderer.invoke(VAULT_CHANNELS.FLUSH_PROGRESS),
+        appendLog: (request) => ipcRenderer.invoke(VAULT_CHANNELS.APPEND_LOG, request),
+        writeNote: (request) => ipcRenderer.invoke(VAULT_CHANNELS.WRITE_NOTE, request),
+        readNotes: (request) => ipcRenderer.invoke(VAULT_CHANNELS.READ_NOTES, request),
+        readSource: (request) => ipcRenderer.invoke(VAULT_CHANNELS.READ_SOURCE, request),
     },
 });

@@ -1,0 +1,476 @@
+/**
+ * @module desktop/main/import/import-flow
+ * @description 技术方案 §3 的导入、重复与覆盖流程：只读算 SHA → 命中/未命中分流 → 同名异格式独立记录 →
+ * 同名同格式覆盖确认 → 归档旧数据并一次清单切换生效。
+ *
+ * 输入：`createImportFlow({ store, vaultFs, sourceRegistry, now })`；`startImport()` 与 `confirmOverwrite()`。
+ * 输出：`{ result: 'already-exists' | 'needs-parse' | 'conflict' | 'imported' | 'replaced' | 'cancelled', ... }` 或稳定码错误。
+ * 副作用：只读读取源文件；把新副本复制进金库暂存并核对摘要；提交清单；覆盖时写归档对象。
+ * 边界：命中活动版本时 `addWish` 不开窗、不改进度、不写任何字节；`open` 也只返回已存记录，由渲染侧从已存位置恢复；
+ * 解析与标题识别在渲染侧（引擎所在处）完成，Main 只接受解析结果，不自己解析电子书；
+ * 确认绑定目标版本与所读新摘要，陈旧确认一律拒绝并要求重新核对；取消、提交前失败与并行冲突都保留旧条目；
+ * 副本缺失或损坏不当作新书，也不自动覆盖。
+ */
+
+'use strict';
+
+const path = require('node:path');
+const { randomBytes } = require('node:crypto');
+
+const { VAULT_ERROR_CODES, createVaultError } = require('../vault/vault-errors.cjs');
+const { SUPPORTED_FORMATS, sourceObjectSegments, resolveInsideVault } = require('../vault/vault-paths.cjs');
+const { COMMAND_TYPES } = require('../vault/vault-reducer.cjs');
+const {
+    generateBookId,
+    createRecordId,
+    createVersionId,
+    createConflictSlot,
+    stripExtension,
+} = require('../identity/book-identity.cjs');
+
+/** 导入意图。 */
+const IMPORT_INTENTS = Object.freeze(['addWish', 'open']);
+
+/**
+ * @returns {string} 操作 ID。
+ */
+function createOperationId() {
+    return `op_${randomBytes(16).toString('hex')}`;
+}
+
+/**
+ * @returns {string} 覆盖确认 ID。
+ */
+function createConfirmationId() {
+    return `cfm_${randomBytes(16).toString('hex')}`;
+}
+
+/**
+ * 从文件名推断受支持格式；无法确认时返回 null（交给解析结果决定）。
+ * @param {string} fileName 原文件名。
+ * @returns {string|null} 小写格式名或 null。
+ */
+function formatHintOf(fileName) {
+    if (typeof fileName !== 'string') return null;
+    const match = /\.([A-Za-z0-9]+)$/.exec(fileName);
+    if (!match) return null;
+    const format = match[1].toLowerCase();
+    return SUPPORTED_FORMATS.includes(format) ? format : null;
+}
+
+/**
+ * 创建导入流程。
+ * @param {{store: Object, vaultFs: Object, sourceRegistry: Object, now?: Function}} options 依赖。
+ * @returns {Readonly<{startImport: Function, confirmOverwrite: Function, pendingConfirmations: Function}>} 流程实例。
+ */
+function createImportFlow({ store, vaultFs, sourceRegistry, now = () => new Date().toISOString() }) {
+    const confirmations = new Map();
+
+    /**
+     * @param {Object} source 登记项。
+     * @returns {string} 源文件 SHA-256。
+     * @throws {Error} 读取失败时抛 `hash-failed`。
+     */
+    function hashSource(source) {
+        try {
+            return vaultFs.hashFile(source.realPath).sha256;
+        } catch (error) {
+            throw createVaultError(VAULT_ERROR_CODES.HASH_FAILED, '读取源文件摘要失败。', {
+                fsCode: error?.code || null,
+                fileName: source.fileName,
+            });
+        }
+    }
+
+    /**
+     * 校验某个已登记阅读副本是否可用（存在且摘要一致）。
+     * @param {{sha256: string, bytes: number, format: string}} ref 副本引用。
+     * @returns {void}
+     * @throws {Error} 缺失或摘要不符时抛 `source-object-missing`。
+     */
+    function assertCopyAvailable(ref) {
+        const target = resolveInsideVault(storeRoot(), sourceObjectSegments(ref.sha256, ref.format));
+        if (!vaultFs.pathExists(target)) {
+            throw createVaultError(VAULT_ERROR_CODES.SOURCE_OBJECT_MISSING, '金库内的阅读副本缺失。', { sha256: ref.sha256, format: ref.format });
+        }
+        const actual = vaultFs.hashFile(target);
+        if (actual.sha256 !== ref.sha256 || actual.bytes !== ref.bytes) {
+            throw createVaultError(VAULT_ERROR_CODES.SOURCE_OBJECT_MISSING, '金库内的阅读副本已损坏。', {
+                sha256: ref.sha256,
+                actualSha256: actual.sha256,
+            });
+        }
+    }
+
+    /**
+     * @returns {string} 当前金库根；未绑定时抛错。
+     */
+    function storeRoot() {
+        const status = store.status();
+        if (status.state === 'unbound') {
+            throw createVaultError(VAULT_ERROR_CODES.VAULT_NOT_INITIALIZED, '尚未绑定金库。');
+        }
+        return store.vaultRoot();
+    }
+
+    /**
+     * @param {string} intent 导入意图。
+     * @returns {string} 记录状态。
+     */
+    function statusForIntent(intent) {
+        return intent === 'open' ? 'imported' : 'wish';
+    }
+
+    /**
+     * 构造活动记录。
+     * @param {{bookId: string, recordId: string, title: string, author: string, format: string, conflictSlot: string, sourceSha256: string, sourceBytes: number, status: string, createdAt: string}} options 记录要素。
+     * @returns {Object} 记录对象。
+     */
+    function buildRecord(options) {
+        return {
+            recordId: options.recordId,
+            bookId: options.bookId,
+            title: options.title,
+            author: options.author,
+            format: options.format,
+            versionId: createVersionId({ sourceSha256: options.sourceSha256, format: options.format }),
+            source: { sha256: options.sourceSha256, bytes: options.sourceBytes, format: options.format },
+            status: options.status,
+            conflictSlot: options.conflictSlot,
+            position: null,
+            notes: [],
+            createdAt: options.createdAt,
+            updatedAt: now(),
+        };
+    }
+
+    /**
+     * 把源复制进本次操作的独占暂存并复核源未变化。
+     * @param {{operationId: string, source: Object, format: string, expectedSha256: string}} options 复制参数。
+     * @returns {Promise<{stagingDir: string, stagedPath: string, sha256: string, bytes: number}>} 暂存结果。
+     * @throws {Error} 复制期间源变化或复制失败时抛稳定码错误。
+     */
+    async function stageSource({ operationId, source, format, expectedSha256 }) {
+        const stagingDir = store.createOperationStaging(operationId);
+        const stagedPath = path.join(stagingDir, `source-${expectedSha256}.${format}`);
+        try {
+            const copied = vaultFs.copySourceToStaging({ sourcePath: source.realPath, stagedPath, expectedSha256 });
+            const rehashed = hashSource(source);
+            if (rehashed !== expectedSha256) {
+                throw createVaultError(VAULT_ERROR_CODES.SOURCE_CHANGED, '源文件在导入期间发生变化，中止导入。', {
+                    expectedSha256,
+                    actualSha256: rehashed,
+                });
+            }
+            return { stagingDir, stagedPath, sha256: copied.sha256, bytes: copied.bytes };
+        } catch (error) {
+            vaultFs.removeQuietly(stagingDir);
+            throw error;
+        }
+    }
+
+    /**
+     * 发起一次导入。
+     * @param {{sourceToken: string, intent: string, parse?: {title?: string, author?: string, format?: string, chapters?: Array<Object>}}} request 导入请求。
+     * @returns {Promise<Object>} 导入结果。
+     * @throws {Error} 源不可用、哈希失败、解析结果非法或提交失败时抛稳定码错误。
+     */
+    async function startImport({ sourceToken, intent, parse, parseError }) {
+        if (!IMPORT_INTENTS.includes(intent)) {
+            throw createVaultError(VAULT_ERROR_CODES.INVALID_ARGUMENT, `未登记的导入意图：${String(intent)}`, { intent });
+        }
+        const source = sourceRegistry.resolve(sourceToken);
+        if (!source) {
+            throw createVaultError(VAULT_ERROR_CODES.SOURCE_NOT_FOUND, '书源令牌无效或已失效。', { sourceToken });
+        }
+
+        const newSourceSha256 = hashSource(source);
+        const manifest = store.readManifest();
+        if (!manifest) {
+            throw createVaultError(VAULT_ERROR_CODES.VAULT_NOT_INITIALIZED, '金库尚未初始化，无法导入。');
+        }
+        // 命中按「活动版本 = 摘要 + 格式」判定：同字节不同格式是独立记录，不拿 SHA 单独当版本。
+        // 扩展名无法确认格式时不猜版本：交给解析结果在下一步按「摘要 + 格式」精确命中。
+        const sourceFormat = formatHintOf(source.fileName);
+        const hit = sourceFormat === null
+            ? null
+            : manifest.books.find((book) => book.source.sha256 === newSourceSha256 && book.format === sourceFormat);
+
+        if (hit) {
+            assertCopyAvailable(hit.source);
+            return {
+                result: 'already-exists',
+                recordId: hit.recordId,
+                versionId: hit.versionId,
+                status: hit.status,
+                revision: store.currentRevision(),
+            };
+        }
+
+        if (parseError) {
+            // 解析失败退出：不记进度、不写金库；源摘要保留给重试时对齐，避免拿半截解析结果建记录。
+            throw createVaultError(VAULT_ERROR_CODES.PARSE_FAILED, '解析源文件失败，未导入、未记录进度。', {
+                reason: String(parseError?.message || parseError),
+                newSourceSha256,
+            });
+        }
+
+        if (!parse) {
+            return {
+                result: 'needs-parse',
+                newSourceSha256,
+                fileName: source.fileName,
+                bytes: source.bytes,
+            };
+        }
+        if (!SUPPORTED_FORMATS.includes(parse.format)) {
+            throw createVaultError(VAULT_ERROR_CODES.PARSE_FAILED, '解析结果未给出受支持的格式。', { format: parse.format });
+        }
+        const format = parse.format;
+        const title = typeof parse.title === 'string' && parse.title.trim() ? parse.title.trim() : stripExtension(source.fileName);
+        const author = typeof parse.author === 'string' ? parse.author : '';
+        const bookId = generateBookId(title, parse.chapters);
+        const conflictSlot = createConflictSlot({ title: parse.title, format, fallbackFileName: source.fileName });
+
+        const versionHit = manifest.books.find((book) => book.versionId === createVersionId({ sourceSha256: newSourceSha256, format }));
+        if (versionHit) {
+            assertCopyAvailable(versionHit.source);
+            return {
+                result: 'already-exists',
+                recordId: versionHit.recordId,
+                versionId: versionHit.versionId,
+                status: versionHit.status,
+                revision: store.currentRevision(),
+            };
+        }
+
+        const conflict = manifest.books.find((book) => book.conflictSlot === conflictSlot);
+        if (conflict) {
+            assertCopyAvailable(conflict.source);
+            const confirmationId = createConfirmationId();
+            confirmations.set(confirmationId, {
+                confirmationId,
+                sourceToken,
+                intent,
+                parse,
+                targetRecordId: conflict.recordId,
+                targetVersionId: conflict.versionId,
+                targetTitle: conflict.title,
+                newSourceSha256,
+                createdAt: now(),
+            });
+            return {
+                result: 'conflict',
+                confirmationId,
+                targetRecordId: conflict.recordId,
+                targetVersionId: conflict.versionId,
+                targetTitle: conflict.title,
+                newSourceSha256,
+                revision: store.currentRevision(),
+            };
+        }
+
+        const operationId = createOperationId();
+        const staged = await stageSource({ operationId, source, format, expectedSha256: newSourceSha256 });
+        const record = buildRecord({
+            bookId,
+            recordId: createRecordId({ bookId, format, initialSourceSha256: newSourceSha256 }),
+            title,
+            author,
+            format,
+            conflictSlot,
+            sourceSha256: staged.sha256,
+            sourceBytes: staged.bytes,
+            status: statusForIntent(intent),
+            createdAt: now(),
+        });
+        const committed = await store.runCommand({
+            type: COMMAND_TYPES.IMPORT_RECORD,
+            operationId,
+            expectedRevision: store.currentRevision(),
+            payload: { record },
+            preStagedSources: [{ stagedPath: staged.stagedPath, sha256: staged.sha256, bytes: staged.bytes, format }],
+            stagingDir: staged.stagingDir,
+        }).catch((error) => {
+            // 提交未成立时旧指针未动；本次暂存归本次操作所有，清掉不留垃圾（结果未知时保留，等重启核对）。
+            if (error?.notCommitted) vaultFs.removeQuietly(staged.stagingDir);
+            throw error;
+        });
+        return {
+            result: 'imported',
+            recordId: record.recordId,
+            versionId: record.versionId,
+            status: record.status,
+            revision: committed.revision,
+            manifestSha256: committed.manifestSha256,
+        };
+    }
+
+    /**
+     * 处理同名同格式的覆盖/取消确认。
+     * @param {{confirmationId: string, decision: string, expectedTargetVersionId: string, expectedNewSourceSha256: string}} request 确认请求。
+     * @returns {Promise<Object>} 处理结果。
+     * @throws {Error} 确认未知、陈旧、源已变化、旧副本不可用或提交失败时抛稳定码错误。
+     */
+    async function confirmOverwrite({ confirmationId, decision, expectedTargetVersionId, expectedNewSourceSha256 }) {
+        const confirmation = confirmations.get(confirmationId);
+        if (!confirmation) {
+            throw createVaultError(VAULT_ERROR_CODES.CONFIRMATION_UNKNOWN, '覆盖确认不存在或已失效，需重新核对。', { confirmationId });
+        }
+        if (decision !== 'cancel' && decision !== 'confirm') {
+            throw createVaultError(VAULT_ERROR_CODES.INVALID_ARGUMENT, '未登记的确认决定：' + String(decision), { decision });
+        }
+        confirmations.delete(confirmationId);
+
+        if (decision === 'cancel') {
+            return {
+                result: 'cancelled',
+                recordId: confirmation.targetRecordId,
+                versionId: confirmation.targetVersionId,
+                revision: store.currentRevision(),
+            };
+        }
+        if (expectedTargetVersionId !== confirmation.targetVersionId
+            || expectedNewSourceSha256 !== confirmation.newSourceSha256) {
+            throw createVaultError(VAULT_ERROR_CODES.CONFIRMATION_STALE, '确认绑定的目标版本或新摘要与核对时不一致，需重新核对。', {
+                confirmationId,
+                expectedTargetVersionId: confirmation.targetVersionId,
+                expectedNewSourceSha256: confirmation.newSourceSha256,
+            });
+        }
+
+        const source = sourceRegistry.resolve(confirmation.sourceToken);
+        if (!source) {
+            throw createVaultError(VAULT_ERROR_CODES.SOURCE_NOT_FOUND, '书源令牌已失效，需重新选择。', { sourceToken: confirmation.sourceToken });
+        }
+
+        const target = store.readRecord(confirmation.targetRecordId);
+        if (target.versionId !== confirmation.targetVersionId) {
+            throw createVaultError(VAULT_ERROR_CODES.CONFIRMATION_STALE, '目标记录版本已变化，拒绝覆盖。', {
+                recordId: target.recordId,
+                expected: confirmation.targetVersionId,
+                actual: target.versionId,
+            });
+        }
+        assertCopyAvailable(target.source);
+
+        const currentSha256 = hashSource(source);
+        if (currentSha256 !== confirmation.newSourceSha256) {
+            throw createVaultError(VAULT_ERROR_CODES.SOURCE_CHANGED, '源文件在确认期间发生变化，拒绝覆盖。', {
+                expected: confirmation.newSourceSha256,
+                actual: currentSha256,
+            });
+        }
+
+        const parse = confirmation.parse;
+        const format = parse.format;
+        const title = typeof parse.title === 'string' && parse.title.trim() ? parse.title.trim() : stripExtension(source.fileName);
+        const operationId = createOperationId();
+        const staged = await stageSource({ operationId, source, format, expectedSha256: confirmation.newSourceSha256 });
+        const archivedLogs = store.readLogEntries({
+            recordId: target.recordId,
+            versionId: target.versionId,
+        });
+        const nextRecord = buildRecord({
+            bookId: generateBookId(title, parse.chapters),
+            recordId: target.recordId,
+            title,
+            author: typeof parse.author === 'string' ? parse.author : '',
+            format,
+            conflictSlot: createConflictSlot({ title: parse.title, format, fallbackFileName: source.fileName }),
+            sourceSha256: staged.sha256,
+            sourceBytes: staged.bytes,
+            status: statusForIntent(confirmation.intent),
+            createdAt: target.createdAt,
+        });
+
+        const committed = await store.runCommand({
+            type: COMMAND_TYPES.REPLACE_VERSION,
+            operationId,
+            expectedRevision: store.currentRevision(),
+            payload: {
+                recordId: target.recordId,
+                expectedVersionId: confirmation.targetVersionId,
+                newRecord: nextRecord,
+                archivedLogs,
+            },
+            preStagedSources: [{ stagedPath: staged.stagedPath, sha256: staged.sha256, bytes: staged.bytes, format }],
+            stagingDir: staged.stagingDir,
+        }).catch((error) => {
+            if (error?.notCommitted) vaultFs.removeQuietly(staged.stagingDir);
+            throw error;
+        });
+
+        return {
+            result: 'replaced',
+            recordId: nextRecord.recordId,
+            versionId: nextRecord.versionId,
+            archivedVersionId: confirmation.targetVersionId,
+            status: nextRecord.status,
+            revision: committed.revision,
+            manifestSha256: committed.manifestSha256,
+        };
+    }
+
+    /**
+     * 登记引擎打开结果：只有真的打开成功才把记录推进到 `active`；失败时保留 `imported` 并回 `OPEN_FAILED`，
+     * 带上已提交的 revision，调用方不得把导入成功说成阅读失败或反过来说成打开成功。
+     * @param {{recordId: string, versionId: string, opened: boolean, operationId?: string}} report 打开结果。
+     * @returns {Promise<{result: 'opened'|'open-failed', recordId: string, versionId: string, revision: number, status: string}>} 结果。
+     * @throws {Error} 记录或版本不一致时抛稳定码错误。
+     */
+    async function reportOpenOutcome({ recordId, versionId, opened, operationId }) {
+        const record = store.readRecord(recordId);
+        if (record.versionId !== versionId) {
+            throw createVaultError(VAULT_ERROR_CODES.VERSION_MISMATCH, '打开结果绑定的版本与记录当前版本不一致。', {
+                recordId,
+                expected: record.versionId,
+                actual: versionId,
+            });
+        }
+        if (!opened) {
+            // 导入已提交、引擎打开失败：这不是双失败，也不需要回滚金库；记录停在 imported 供同版重试。
+            return {
+                result: 'open-failed',
+                code: VAULT_ERROR_CODES.OPEN_FAILED,
+                recordId,
+                versionId,
+                status: record.status,
+                revision: store.currentRevision(),
+            };
+        }
+        if (record.status === 'active') {
+            return { result: 'opened', recordId, versionId, status: record.status, revision: store.currentRevision() };
+        }
+        const committed = await store.runCommand({
+            type: COMMAND_TYPES.CONFIRM_OPEN,
+            operationId: operationId || createOperationId(),
+            expectedRevision: store.currentRevision(),
+            payload: { recordId, versionId },
+        });
+        return {
+            result: 'opened',
+            recordId,
+            versionId,
+            status: 'active',
+            revision: committed.revision,
+            manifestSha256: committed.manifestSha256,
+        };
+    }
+
+    /**
+     * @returns {number} 尚未处理的确认数。
+     */
+    function pendingConfirmations() {
+        return confirmations.size;
+    }
+
+    return Object.freeze({ startImport, confirmOverwrite, reportOpenOutcome, pendingConfirmations });
+}
+
+module.exports = {
+    IMPORT_INTENTS,
+    createOperationId,
+    createConfirmationId,
+    createImportFlow,
+};
