@@ -7,9 +7,13 @@
   "main": "src/main/main.cjs",
   "scripts": {
     "start": "electron .",
-    "build:css": "powershell -NoProfile -ExecutionPolicy Bypass -File ./scripts/build-css.ps1",
+    "verify:deps": "node build/verify-deps.cjs",
+    "build:css": "node build/build-css.cjs",
     "stage:vendor": "powershell -NoProfile -ExecutionPolicy Bypass -File ./scripts/stage-vendor.ps1",
-    "package": "electron-packager . ReadNest --platform=win32 --arch=x64 --out=out --overwrite"
+    "stage:package": "node build/stage-package.cjs",
+    "package:verify": "node build/package-desktop.cjs --verify-only",
+    "package": "node build/package-desktop.cjs",
+    "build": "node build/run-build.cjs"
   },
   "devDependencies": {
     "@electron/packager": "18.3.5",

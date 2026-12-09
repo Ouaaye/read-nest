@@ -2,7 +2,7 @@
 
 > 规格锚点：`docs/ReadNest-Electron-首版技术方案.md` §1/§7、`docs/ReadNest-Electron-首版分阶段施工文档.md` 阶段 1、
 > `AGENTS.md` §2.7 桌面窄例外、`SPEC.md` §27。
-> **本轮全部验收为 NOT-RUN**：未安装依赖、未下载 vendor、未生成 CSS、未启动 Electron、未跑任何测试。
+> **状态（2026-12-10，阶段 6 / R008）**：依赖已由调度窗安装（`desktop/node_modules` 与 `package-lock.json` 为实装真源，六件锁定版本已核验一致），Tailwind 离线 CSS 与静态装配已实跑通过；**出包与全部真机验收仍为 NOT-RUN**（`vendor/` 运行资源未落位）。逐项清单见 §10「构建与出包」与 §11「已知 NOT-RUN 汇总」。
 
 ## 1. 目录职责
 
@@ -19,18 +19,19 @@
 | `src/renderer/bootstrap.mjs` | 校验全局依赖、探测桌面桥、预置 pdf.js 与同版本 Worker |
 | `src/renderer/entry.mjs` | 等装配完成后再加载 `js/app.js` |
 | `styles/` | Tailwind 离线生成配置与入口样式 |
-| `scripts/` | 离线生成 CSS 与 vendor 落位的 PowerShell 脚本（不执行） |
+| `scripts/` | 阶段 1 的离线 CSS 生成与 vendor 落位 PowerShell 脚本（可用；CSS 产物改落 `dist/`） |
+| `build/` | 阶段 6 构建与出包脚本：依赖核验、CSS、静态装配、packager 编排 |
 | `vendor/` | 本地运行资源目录布局（清单与许可证模板；本轮无字节） |
 | `locks/` | 依赖锁定文本产物（模板） |
 
 网页树 `js/`、`css/`、`index.html`、`scripts/` 本轮零改动；桌面壳通过 `app://readnest/js/**`、`/css/**` 只读映射它们。
 
-## 2. 运行前提（全部未执行）
+## 2. 运行前提（状态见各项括注）
 
-1. `npm ci`（安装轮，需 User 授权；本轮无 `node_modules`）。
+1. `npm ci`（**已由调度窗带外安装**；`node_modules` 已落位，但 `pdfjs-dist` 实装缺 `package.json`，见 §10.4）。
 2. `npm run stage:vendor`：把锁定版 vue / jszip / pdfjs-dist（含同版本 Worker）落位到 `vendor/`，并写出填好 sha256 的 `vendor/manifest.json`。
 3. foliate-js 整树按 `manifest.template.json` 的 `pinnedCommit` 下载到 `vendor/foliate/` 并逐文件登记 sha256 与 LICENSE。
-4. `npm run build:css`：生成 `src/renderer/generated/tailwind.css`。
+4. `npm run build:css`：生成 `dist/desktop/generated/tailwind.css`（**已实跑，40895 字节**）；源码树不保留产物，出包时装配进 staging。
 5. `npm start`：断网启动，验证本地资源可达。
 
 第 2–5 步任一未做，桌面壳会**以可观测错误失败**而不是回落到远程脚本：
@@ -230,19 +231,88 @@ UTF-8 写入 + 大小/哈希校验 + 句柄刷新关闭 → 先发布不可变�
 | pdfjs-dist | `4.4.168` | 与 `js/core/pdf-adapter.js:46` 的 `PDFJS_VERSION` 一致，Worker 必须同版本 |
 | foliate-js | commit `78914aef…e9b1` | 与 `js/core/foliate-adapter.js:31` 的 `DEFAULT_FOLIATE_CDN` 一致 |
 
-`locks/package-lock.template.json` 是**结构模板**：`resolved`/`integrity` 为占位符，`npm ci` 会失败；
-真实 lockfile（含全部传递依赖）只能由安装轮 `npm install --package-lock-only --ignore-scripts` 生成。
+`locks/package-lock.template.json` 是**结构模板**（`resolved`/`integrity` 为占位符，`npm ci` 会失败），保留作历史对照。
+真实 lockfile 已由 12-10 调度窗安装生成：`desktop/package-lock.json`，`lockfileVersion=3`，316 个 `packages` 节点；
+上表六件的 `package.json` 锁定值、lock 根声明、lock 条目与 `node_modules` 实装四方一致（`pdfjs-dist` 实装缺 `package.json`，见 §10.4）。
+"未联网核验"一列记录的是 12-10 安装时没有执行 `npm view` 远程复核；本轮仍不联网，标注保留。
 
 ## 9. NOT-RUN 清单
 
-- npm 安装、lockfile 生成、`node_modules` 产生：**NOT-RUN**（需 User 授权）。
+- npm 安装、lockfile 生成、`node_modules` 产生：**已由调度窗带外完成**（12-10）；`pdfjs-dist` 实装缺 `package.json`，见 §10.4。
 - vendor 下载与落位、`manifest.json` 实测 sha256：**NOT-RUN**。
-- Tailwind 离线 CSS 生成：**NOT-RUN**（`src/renderer/generated/` 不存在）。
+- Tailwind 离线 CSS 生成：**已实跑**（12-10，`dist/desktop/generated/tailwind.css` 40895 字节）；源码树不保留产物。
 - Electron 断网启动、单实例复唤起：**NOT-RUN**。
 - EPUB / PDF 合成样书打开、主题 / 动态类 / 划词 / 快捷键回归：**NOT-RUN**。
 - CSP 对阅读器 iframe 与 pdf.js Worker 的实际影响：**NOT-RUN**。
-- 打包（`@electron/packager`）、ZIP / ASAR 白名单：**NOT-RUN**（阶段 6）。
+- 打包（`@electron/packager`）、ZIP / ASAR 白名单：**NOT-RUN**；脚本已交付，但停在 vendor 前置校验，见 §10.3。
+- 静态装配（`build/stage-package.cjs` → `dist/desktop/staging/`）：**已实跑**（12-10，137 文件）。
 - 真实金库、真实书库、云同步凭据：**不动**。
 - 命令行基线（`check-baseline.ps1`）与引擎回归：施工方不跑，由 precheck 与审计实跑收证。
 - 阶段 4 真机项：新建 / 编辑 / 删除 / 重开笔记的真实编辑链路、EPUB CFI 与 PDF 定位的真实标注行为、真实 `07-Highlights` 对照、真实阅读伙伴目录写入：**NOT-RUN**。
 - 阶段 4 渲染侧接线（笔记面板与导出对话框未接入 `js/`）：**NOT-RUN**（本轮只交付 Main 侧与窄 IPC）。
+
+## 10. 构建与出包（R008 阶段 6）
+
+> 本节记录的三步构建脚本全部实跑过（12-10，施工 `codex`）。出包步骤只跑到前置校验：`vendor/` 运行资源未落位，按设计以 `PACKAGE-NOT-RUN` 停住，没有产出任何包。
+> 所有产物只写 `dist/desktop/`（仓库 `.gitignore:28` 已忽略 `dist/`），源目录只读。
+
+### 10.1 一键与分步
+
+```powershell
+cd desktop
+npm run verify:deps        # 依赖三方对齐（只读）
+npm run build:css          # 锁定版 Tailwind CLI 离线生成 CSS
+npm run stage:package      # 按白名单装配到 dist/desktop/staging/
+npm run build              # 上面三步的顺序编排
+npm run package:verify     # 出包前置校验（不出包）
+npm run package            # 真正出包，需要 vendor 运行资源已落位
+```
+
+`build` 编排对 `verify:deps` 的退出码分级：`0` 全绿、`3` 实装不完整（告警继续，因为构建面不读 `pdfjs-dist/package.json`）、`2` 锁定面冲突与 `4` 未安装则立即停止。
+
+### 10.2 脚本清单（`desktop/build/`）
+
+| 脚本 | 作用 | 前置 | 产物 |
+| --- | --- | --- | --- |
+| `verify-deps.cjs` | `package.json` / `package-lock.json` 根声明 / lock 条目 / `node_modules` 实装四方比对 | 无（缺 `node_modules` 报 NOT-RUN） | 无（只读） |
+| `build-css.cjs` | 调本地 `node_modules/tailwindcss/lib/cli.js` 编译 `styles/tailwind.entry.css` | 本地 Tailwind CLI | `dist/desktop/generated/tailwind.css` |
+| `stage-package.cjs` | 白名单装配：`desktop/src`、`desktop/package.json`、`js/`、`css/`、`desktop/vendor`、离线 CSS | 上一步的 CSS | `dist/desktop/staging/`（CSS 落到 `desktop/src/renderer/generated/`） |
+| `package-desktop.cjs` | `@electron/packager` 18.3.5 出 Windows x64 包，`--asar` | staging + vendor 运行资源 + 本地 Electron zip 或 `node_modules/electron/dist` | `dist/desktop/ReadNest-win32-x64/` |
+| `run-build.cjs` | 三步顺序编排 | 同上 | 同上，不含出包 |
+
+`scripts/build-css.ps1` 与 `scripts/stage-vendor.ps1` 是阶段 1 的 PowerShell 版，保留可用；`build-css.ps1` 与 `build-css.cjs` 等价（同一 CLI、同一配置、同一产物路径），两者都已改到 `dist/desktop/generated/`，源码树不再留产物。
+
+出包参数固定为：`--platform=win32 --arch=x64 --app-version=<package.json version> --asar --prune --no-junk --win32metadata.CompanyName=ReadNest --out=dist/desktop`。不联网的前提是 `@electron/get` 缓存里已有 `electron-v33.2.0-win32-x64.zip`，脚本会把它平面复制到 `dist/desktop/electron-zip/` 供 `--electron-zip-dir` 使用。
+
+### 10.3 12-10 实测记录
+
+| 步骤 | 命令 | 退出码 | 结果 |
+| --- | --- | --- | --- |
+| 依赖核验 | `node desktop/build/verify-deps.cjs` | 3 | 锁定面 6/6 一致；`node_modules/pdfjs-dist` 缺 `package.json`（详见 §10.4） |
+| CSS 生成 | `node desktop/build/build-css.cjs` | 0 | `BUILD-CSS-OK`，`dist/desktop/generated/tailwind.css` 40895 字节 |
+| 静态装配 | `node desktop/build/stage-package.cjs` | 0 | `STAGE-PACKAGE-OK`，137 文件 2634607 字节 |
+| 出包前置 | `node desktop/build/package-desktop.cjs --verify-only` | 2 | `PACKAGE-PREFLIGHT-NOT-READY`：五项 vendor 运行资源全部缺失 |
+| 出包 | `node desktop/build/package-desktop.cjs` | **NOT-RUN** | 因上一行前置未过，按设计停住，无产物 |
+
+### 10.4 已知缺陷（未修，留给安装轮）
+
+- `desktop/node_modules/pdfjs-dist/` 目录存在且 `build/`、`web/`、`standard_fonts/` 齐备，但**缺 `package.json` 与 LICENSE**，`npm ls` 报 `invalid: "4.4.168" from the root project`。同时 `npm ls` 列出 40 个 `extraneous` 包（全部为 `canvas` 的可选依赖链，如 `nan`、`node-pre-gyp`、`tar`）。
+- 证据：`node desktop/build/verify-deps.cjs`（退出码 3）、`npm ls --depth=0`（在 `desktop/` 下，退出码 1）。
+- 影响：`npm run package` 走 `--prune` 时不受影响；但 `npm ci` 幂等性与 sparkle 的许可证清单核对会失败，须在安装轮重跑安装补齐。
+- 本仓库不自动修复：收敛安装属安装轮授权范围，本轮只登记。
+
+## 11. 已知 NOT-RUN 汇总（阶段 6 视角）
+
+以下项目本轮**没有**执行，不得继承历史 PASS：
+
+- **出包本身**：`dist/desktop/ReadNest-win32-x64/` 未产生，依赖 §10.4 之外的 `vendor/` 运行资源落位（`npm run stage:vendor` + foliate 整树下载）。
+- **解压包真机验证**：干净 Windows x64 环境解压双击、断网启动、中文/空格路径、临时金库下 EPUB / MOBI / AZW3 / TXT / FB2 / PDF 六种格式、导入 / 重开续读 / 笔记 / 离线 / 完整备份两种恢复 / 换应用目录后金库不变 / 失败提示。
+- **ZIP、ASAR、依赖许可证、可执行入口与签名状态**：包不存在，无从核对。
+- **Electron 冷启动、单实例复唤起、系统浏览器唤起、真实 My-BookShelf 8752 联动**：真机项，见交接真机待办。
+- **浏览器页面回归与 `js/testing/app-test-suite.js`**：不在命令行基线内。
+- **真实金库（OneDrive `my-reading-data`）、真实书库、真实云同步凭据**：不写、不删、不改。
+
+## 12. 测试迁移登记去向
+
+旧网页线 24 个 `scripts/*.test.mjs` 与 2 个 `js/testing/*` 的逐行为处置（保留 / 等价迁移 / 部分等价 / 未迁移 / 退役）登记在 `BACKLOG.md`「十五、桌面线测试迁移终账（R008，2026-12-10）」，总数 26 与 `handoff/rounds/R001.md` §3.3 映射一致。
+退役行依据 `AGENTS.md` §2.7.3（网页入口、旧云同步 Gist/R2/WebDAV、词汇专属能力）；退役不等于已删，旧件与基线绝对计数（100 + 1 + 24 = 125，引擎回归 114）本轮全部保留不动。
