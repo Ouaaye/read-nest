@@ -44,6 +44,9 @@ const { createExportDestinations } = require('./export/export-destination.cjs');
 const { createExportWriter } = require('./export/export-writer.cjs');
 const { createExportFlow } = require('./export/export-flow.cjs');
 const { registerExportIpcHandlers } = require('./export/export-ipc.cjs');
+const { resolveBridgeRoot } = require('./bridge/bridge-paths.cjs');
+const { createBridgeMailbox } = require('./bridge/bridge-mailbox.cjs');
+const { registerBridgeIpcHandlers } = require('./bridge/bridge-ipc.cjs');
 
 /** 桌面壳根目录（`desktop/`）。 */
 const DESKTOP_ROOT = path.resolve(__dirname, '..', '..');
@@ -296,6 +299,13 @@ async function startDesktopShell() {
             exportFlow,
             destinationRegistry: exportDestinationRegistry,
         },
+    });
+    // 本轮只接线信箱通道：不调用 ensureLayout()，正式位 `%LOCALAPPDATA%/ReadNest/bridge-v1` 不创建不写入。
+    const bridgeMailbox = createBridgeMailbox({ vaultFs, root: resolveBridgeRoot() });
+    registerBridgeIpcHandlers({
+        ipcMain,
+        getMainWindow: () => mainWindow,
+        services: { mailbox: bridgeMailbox },
     });
 
     // 绑定要在窗口可用之前恢复：渲染侧第一次取状态时就应看到已核验的金库（或明确的只读故障）。

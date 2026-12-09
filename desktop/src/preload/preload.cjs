@@ -63,6 +63,14 @@ const EXPORT_CHANNELS = Object.freeze({
     CONFIRM: 'readnest:export:confirm',
 });
 
+/** 信箱通道；与 `src/main/bridge/bridge-ipc.cjs` 的 `BRIDGE_CHANNELS` 逐字一致。 */
+const BRIDGE_CHANNELS = Object.freeze({
+    STATUS: 'readnest:bridge:status',
+    CLAIM: 'readnest:bridge:claim',
+    COMPLETE: 'readnest:bridge:complete',
+    SWEEP: 'readnest:bridge:sweep',
+});
+
 contextBridge.exposeInMainWorld('readnestDesktop', {
     getRuntimeInfo: () => ipcRenderer.invoke(CHANNELS.RUNTIME_INFO),
     storage: {
@@ -101,5 +109,11 @@ contextBridge.exposeInMainWorld('readnestDesktop', {
         chooseDestination: (request) => ipcRenderer.invoke(EXPORT_CHANNELS.CHOOSE_DESTINATION, request),
         prepare: (request) => ipcRenderer.invoke(EXPORT_CHANNELS.PREPARE, request),
         confirm: (request) => ipcRenderer.invoke(EXPORT_CHANNELS.CONFIRM, request),
+    },
+    bridge: {
+        status: () => ipcRenderer.invoke(BRIDGE_CHANNELS.STATUS),
+        claim: (request) => ipcRenderer.invoke(BRIDGE_CHANNELS.CLAIM, request),
+        complete: (request) => ipcRenderer.invoke(BRIDGE_CHANNELS.COMPLETE, request),
+        sweep: () => ipcRenderer.invoke(BRIDGE_CHANNELS.SWEEP),
     },
 });
