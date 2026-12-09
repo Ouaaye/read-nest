@@ -110,6 +110,31 @@
 | `src/main/progress-coalescer.cjs` | 进度写入合并，仅提交后才宣布持久化成功 |
 | `src/main/ipc-sender.cjs` | 来源校验共享实现（内存存储通道与金库通道共用） |
 
+## 5.1.1 阶段 4：笔记结构与单书导出（R005）
+
+| 路径 | 职责 |
+| --- | --- |
+| `src/main/notes/note-model.cjs` | 统一容器 `entry:{chapter, quote[], thought[], stamp, annotated, date}`、控制器 `quote/comment/cfi` 映射、TOC 次序排序、金库记录互转 |
+| `src/main/notes/note-flow.cjs` | 新建 / 编辑 / 删除 / 列表；全部经金库唯一写路径 `writeNote`，删除写墓碑 |
+| `src/main/notes/note-anchor.cjs` | EPUB CFI（foliate）与 PDF 页码/偏移（pdf.js）结构一致性校验与导出排序键 |
+| `src/main/notes/notes-ipc.cjs` | 笔记窄通道：`readnest:notes:save` / `delete` / `list` |
+| `src/main/export/export-naming.cjs` | `norm_book` 语义：清首尾书括号、半角逗号改顿号；`_`、Windows 保留字符/设备名、尾随点空格一律要求合规短名 |
+| `src/main/export/export-render.cjs` | §6 黄金格式渲染、原文结构转义、`来源：ReadNest 导出于 YYYY-MM-DD` 落款 |
+| `src/main/export/export-destination.cjs` | 目的地准入与不透明令牌；**无自动镜像入口，无默认 07-Highlights 路径** |
+| `src/main/export/export-writer.cjs` | 不覆盖新建、覆盖前指纹重校验、`(n)` 另存；失败不截断旧文件 |
+| `src/main/export/export-flow.cjs` | 单书确认式导出：当前书 + 版本绑定 + 计划一次性 + 覆盖/另存/取消三分支 |
+| `src/main/export/export-ipc.cjs` | 导出窄通道：选择目录（普通导出或阅读伙伴目录）/ 预览 / 确认 |
+| `tests/notes/*.test.mjs` | 统一容器、缺失语义、多段、排序、墓碑、只走 `writeNote` |
+| `tests/export/*.test.mjs` | 黄金样例逐字、命名清洗、同名三分支、覆盖前重校验、副本编辑不改金库 |
+| `tests/export/fixtures/golden-tide-note.md` | 技术方案 §6《潮汐,手记》黄金样例 fixture |
+
+导出流程的边界：
+
+- 普通导出不要求配置阅读伙伴目录；阅读伙伴目录只能由用户显式指定并登记令牌，本流程不做路径推断、不遍历目录、不运行 skill。
+- 覆盖分支在写盘前重读目标指纹（大小、摘要、inode），与确认时不一致即 `export-target-changed`，旧文件保持原样。
+- 导出只读金库，不回写源笔记；导出副本被编辑或移除不影响金库字节。
+- `stamp` / `date` 缺失落盘为空字符串；`createdAt` / `updatedAt` 保留来源时间原值与时区，导出按保存时区表达。
+
 ## 5.2 阶段 3：完整备份、恢复与失败隔离（R004）
 
 | 路径 | 职责 |
@@ -219,3 +244,5 @@ UTF-8 写入 + 大小/哈希校验 + 句柄刷新关闭 → 先发布不可变�
 - 打包（`@electron/packager`）、ZIP / ASAR 白名单：**NOT-RUN**（阶段 6）。
 - 真实金库、真实书库、云同步凭据：**不动**。
 - 命令行基线（`check-baseline.ps1`）与引擎回归：施工方不跑，由 precheck 与审计实跑收证。
+- 阶段 4 真机项：新建 / 编辑 / 删除 / 重开笔记的真实编辑链路、EPUB CFI 与 PDF 定位的真实标注行为、真实 `07-Highlights` 对照、真实阅读伙伴目录写入：**NOT-RUN**。
+- 阶段 4 渲染侧接线（笔记面板与导出对话框未接入 `js/`）：**NOT-RUN**（本轮只交付 Main 侧与窄 IPC）。

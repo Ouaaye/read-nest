@@ -38,6 +38,12 @@ const { createBackupDestinations } = require('./backup/backup-destinations.cjs')
 const { createBackupFlow } = require('./backup/backup-flow.cjs');
 const { createRestoreFlow } = require('./backup/restore-flow.cjs');
 const { registerBackupIpcHandlers } = require('./backup/backup-ipc.cjs');
+const { createNoteFlow } = require('./notes/note-flow.cjs');
+const { registerNotesIpcHandlers } = require('./notes/notes-ipc.cjs');
+const { createExportDestinations } = require('./export/export-destination.cjs');
+const { createExportWriter } = require('./export/export-writer.cjs');
+const { createExportFlow } = require('./export/export-flow.cjs');
+const { registerExportIpcHandlers } = require('./export/export-ipc.cjs');
 
 /** 桌面壳根目录（`desktop/`）。 */
 const DESKTOP_ROOT = path.resolve(__dirname, '..', '..');
@@ -88,6 +94,22 @@ const restoreFlow = createRestoreFlow({
     vaultFs,
     coalescer: progressCoalescer,
     importFlow,
+});
+
+/** 笔记编辑：新建/编辑/删除全部走金库 `writeNote` 唯一写路径。 */
+const noteFlow = createNoteFlow({ store: vaultStore });
+
+/** 导出目的地令牌表：普通目录与显式配置的阅读伙伴目录都在这里换成不透明令牌。 */
+const exportDestinationRegistry = createExportDestinations();
+
+/** 导出落盘器：独占新建、覆盖前重校验、另存不覆盖。 */
+const exportWriter = createExportWriter();
+
+/** 单书导出流程：只导出当前书、显式确认、导出后不回写源笔记。 */
+const exportFlow = createExportFlow({
+    store: vaultStore,
+    destinations: exportDestinationRegistry,
+    writer: exportWriter,
 });
 
 /** @type {Object|null} 主窗口；第二个实例与 IPC 校验都依赖它。 */
@@ -259,6 +281,20 @@ async function startDesktopShell() {
             backupFlow,
             restoreFlow,
             destinationRegistry: backupDestinationRegistry,
+        },
+    });
+    registerNotesIpcHandlers({
+        ipcMain,
+        getMainWindow: () => mainWindow,
+        services: { noteFlow },
+    });
+    registerExportIpcHandlers({
+        ipcMain,
+        getMainWindow: () => mainWindow,
+        services: {
+            store: vaultStore,
+            exportFlow,
+            destinationRegistry: exportDestinationRegistry,
         },
     });
 

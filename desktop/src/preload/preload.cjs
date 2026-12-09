@@ -49,6 +49,20 @@ const BACKUP_CHANNELS = Object.freeze({
     RESTORE: 'readnest:backup:restore',
 });
 
+/** 笔记通道；与 `src/main/notes/notes-ipc.cjs` 的 `NOTES_CHANNELS` 逐字一致。 */
+const NOTES_CHANNELS = Object.freeze({
+    SAVE: 'readnest:notes:save',
+    DELETE: 'readnest:notes:delete',
+    LIST: 'readnest:notes:list',
+});
+
+/** 导出通道；与 `src/main/export/export-ipc.cjs` 的 `EXPORT_CHANNELS` 逐字一致。 */
+const EXPORT_CHANNELS = Object.freeze({
+    CHOOSE_DESTINATION: 'readnest:export:choose-destination',
+    PREPARE: 'readnest:export:prepare',
+    CONFIRM: 'readnest:export:confirm',
+});
+
 contextBridge.exposeInMainWorld('readnestDesktop', {
     getRuntimeInfo: () => ipcRenderer.invoke(CHANNELS.RUNTIME_INFO),
     storage: {
@@ -77,5 +91,15 @@ contextBridge.exposeInMainWorld('readnestDesktop', {
         choosePackage: () => ipcRenderer.invoke(BACKUP_CHANNELS.CHOOSE_PACKAGE),
         previewRestore: (request) => ipcRenderer.invoke(BACKUP_CHANNELS.PREVIEW_RESTORE, request),
         restore: (request) => ipcRenderer.invoke(BACKUP_CHANNELS.RESTORE, request),
+    },
+    notes: {
+        save: (request) => ipcRenderer.invoke(NOTES_CHANNELS.SAVE, request),
+        remove: (request) => ipcRenderer.invoke(NOTES_CHANNELS.DELETE, request),
+        list: (request) => ipcRenderer.invoke(NOTES_CHANNELS.LIST, request),
+    },
+    export: {
+        chooseDestination: (request) => ipcRenderer.invoke(EXPORT_CHANNELS.CHOOSE_DESTINATION, request),
+        prepare: (request) => ipcRenderer.invoke(EXPORT_CHANNELS.PREPARE, request),
+        confirm: (request) => ipcRenderer.invoke(EXPORT_CHANNELS.CONFIRM, request),
     },
 });
