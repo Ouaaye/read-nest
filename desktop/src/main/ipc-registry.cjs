@@ -21,6 +21,14 @@ const CHANNELS = Object.freeze({
     STORAGE_WRITE: 'readnest:storage:write',
 });
 
+/** 书架快捷入口通道表；`src/preload/preload.cjs` 内联同一份常量。 */
+const LAUNCHER_CHANNELS = Object.freeze({
+    STATUS: 'readnest:launcher:status',
+    BIND: 'readnest:launcher:bind',
+    UNBIND: 'readnest:launcher:unbind',
+    OPEN: 'readnest:launcher:open',
+});
+
 /**
  * @param {unknown} payload 调用载荷。
  * @returns {{ok: true, key: string}|{ok: false, code: string, message: string}} 校验结果。
@@ -122,10 +130,55 @@ function registerIpcHandlers({ ipcMain, getMainWindow, memoryStore, getRuntimeIn
     });
 }
 
+/**
+ * 书架快捷入口通道一律零载荷：路径与阈值只留在 Main，渲染进程不得传参。
+ * @param {unknown} payload 调用载荷。
+ * @returns {void}
+ * @throws {Error} 任何非 `undefined` 载荷都抛 `invalid-payload`。
+ */
+function rejectLauncherPayload(payload) {
+    if (payload === undefined) return;
+    const error = new Error('书架快捷入口通道不接受任何载荷。');
+    error.code = IPC_ERRORS.INVALID_PAYLOAD;
+    throw error;
+}
+
+/**
+ * 注册书架快捷入口的四个窄通道；来源校验与失败信封沿用 `createTrustedChannelRegistrar()`。
+ * @param {{ipcMain: Object, getMainWindow: Function, services: Object}} options 依赖。
+ * @returns {void}
+ */
+function registerLauncherIpcHandlers({ ipcMain, getMainWindow, services }) {
+    const { launcher } = services || {};
+    if (!launcher) {
+        throw new Error('[ipc:launcher] 缺少书架快捷入口实例，拒绝注册书架快捷入口通道。');
+    }
+    const { handle } = createTrustedChannelRegistrar({ ipcMain, getMainWindow, logPrefix: '[ipc:launcher]' });
+
+    handle(LAUNCHER_CHANNELS.STATUS, (payload) => {
+        rejectLauncherPayload(payload);
+        return launcher.status();
+    });
+    handle(LAUNCHER_CHANNELS.BIND, async (payload) => {
+        rejectLauncherPayload(payload);
+        return launcher.bind();
+    });
+    handle(LAUNCHER_CHANNELS.UNBIND, (payload) => {
+        rejectLauncherPayload(payload);
+        return launcher.unbind();
+    });
+    handle(LAUNCHER_CHANNELS.OPEN, async (payload) => {
+        rejectLauncherPayload(payload);
+        return launcher.open();
+    });
+}
+
 module.exports = {
     CHANNELS,
+    LAUNCHER_CHANNELS,
     IPC_ERRORS,
     assertTrustedSender,
     createTrustedChannelRegistrar,
     registerIpcHandlers,
+    registerLauncherIpcHandlers,
 };

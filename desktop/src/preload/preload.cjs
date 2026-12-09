@@ -71,6 +71,14 @@ const BRIDGE_CHANNELS = Object.freeze({
     SWEEP: 'readnest:bridge:sweep',
 });
 
+/** 书架快捷入口通道；与 `src/main/ipc-registry.cjs` 的 `LAUNCHER_CHANNELS` 逐字一致。 */
+const LAUNCHER_CHANNELS = Object.freeze({
+    STATUS: 'readnest:launcher:status',
+    BIND: 'readnest:launcher:bind',
+    UNBIND: 'readnest:launcher:unbind',
+    OPEN: 'readnest:launcher:open',
+});
+
 contextBridge.exposeInMainWorld('readnestDesktop', {
     getRuntimeInfo: () => ipcRenderer.invoke(CHANNELS.RUNTIME_INFO),
     storage: {
@@ -115,5 +123,11 @@ contextBridge.exposeInMainWorld('readnestDesktop', {
         claim: (request) => ipcRenderer.invoke(BRIDGE_CHANNELS.CLAIM, request),
         complete: (request) => ipcRenderer.invoke(BRIDGE_CHANNELS.COMPLETE, request),
         sweep: () => ipcRenderer.invoke(BRIDGE_CHANNELS.SWEEP),
+    },
+    launcher: {
+        status: () => ipcRenderer.invoke(LAUNCHER_CHANNELS.STATUS),
+        bind: () => ipcRenderer.invoke(LAUNCHER_CHANNELS.BIND),
+        unbind: () => ipcRenderer.invoke(LAUNCHER_CHANNELS.UNBIND),
+        open: () => ipcRenderer.invoke(LAUNCHER_CHANNELS.OPEN),
     },
 });

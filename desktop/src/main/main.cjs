@@ -14,7 +14,8 @@
 
 const path = require('node:path');
 const { randomUUID } = require('node:crypto');
-const { app, BrowserWindow, ipcMain, protocol, session } = require('electron');
+const { spawn } = require('node:child_process');
+const { app, BrowserWindow, ipcMain, protocol, session, dialog, shell } = require('electron');
 
 const { APP_ORIGIN, registerAppSchemePrivileges, registerAppSchemeHandler } = require('./app-scheme.cjs');
 const { applySessionSecurityPolicy, attachWebContentsGuards } = require('./security-policy.cjs');
@@ -25,7 +26,7 @@ const {
     writeMachineConfig,
     MACHINE_CONFIG_SCHEMA_VERSION,
 } = require('./app-data-paths.cjs');
-const { registerIpcHandlers } = require('./ipc-registry.cjs');
+const { registerIpcHandlers, registerLauncherIpcHandlers } = require('./ipc-registry.cjs');
 const { createMemoryStore } = require('./storage/memory-store.cjs');
 const { createVaultStore } = require('./vault/vault-store.cjs');
 const { createSourceRegistry } = require('./source-registry.cjs');
@@ -47,6 +48,11 @@ const { registerExportIpcHandlers } = require('./export/export-ipc.cjs');
 const { resolveBridgeRoot } = require('./bridge/bridge-paths.cjs');
 const { createBridgeMailbox } = require('./bridge/bridge-mailbox.cjs');
 const { registerBridgeIpcHandlers } = require('./bridge/bridge-ipc.cjs');
+const { createLauncherBindingStore } = require('./launcher/launcher-store.cjs');
+const { createLauncherFlow } = require('./launcher/launcher-flow.cjs');
+const { createHealthProbe } = require('./launcher/launcher-probe.cjs');
+const { createLauncherRuntime } = require('./launcher/launcher-runtime.cjs');
+const { shelfOpenUrl } = require('./launcher/launcher-health.cjs');
 
 /** 桌面壳根目录（`desktop/`）。 */
 const DESKTOP_ROOT = path.resolve(__dirname, '..', '..');
@@ -306,6 +312,35 @@ async function startDesktopShell() {
         ipcMain,
         getMainWindow: () => mainWindow,
         services: { mailbox: bridgeMailbox },
+    });
+
+    // 书架快捷入口：只认用户显式选定的 `.exe`；探测固定 `127.0.0.1:8752/api/health`，
+    // 系统浏览器只在身份与就绪契约全符合后由流程层打开；本入口不读金库、不写阅读数据。
+    const launcherFlow = createLauncherFlow({
+        bindingStore: createLauncherBindingStore({ appDataRoot }),
+        probe: createHealthProbe(),
+        ...createLauncherRuntime({
+            spawn,
+            openExternal: (url) => shell.openExternal(url),
+            openUrl: shelfOpenUrl(),
+        }),
+        pickLauncherPath: async () => {
+            const window = mainWindow;
+            if (!window || window.isDestroyed()) return null;
+            const picked = await dialog.showOpenDialog(window, {
+                title: '选择书架启动器',
+                properties: ['openFile'],
+                filters: [{ name: '书架启动器', extensions: ['exe'] }],
+                buttonLabel: '绑定此启动器',
+            });
+            if (picked.canceled || picked.filePaths.length !== 1) return null;
+            return picked.filePaths[0];
+        },
+    });
+    registerLauncherIpcHandlers({
+        ipcMain,
+        getMainWindow: () => mainWindow,
+        services: { launcher: launcherFlow },
     });
 
     // 绑定要在窗口可用之前恢复：渲染侧第一次取状态时就应看到已核验的金库（或明确的只读故障）。
