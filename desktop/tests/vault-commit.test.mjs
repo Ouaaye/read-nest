@@ -188,7 +188,9 @@ test('对象已存在且内容不一致：报 object-conflict，不覆盖', asyn
     const vaultFs = createVaultFs();
     const committer = createVaultCommitter({ vaultFs });
     const tx = buildTransaction(root, 1);
-    const sha = 'a'.repeat(64);
+    // 待写对象的大小与摘要必须自洽，否则会在暂存校验阶段先以 write-verify-failed 停下，走不到对象发布。
+    const data = Buffer.from('abc');
+    const sha = sha256Hex(data);
     const target = path.join(root, 'objects', 'json', `${sha}.json`);
     fs.mkdirSync(path.dirname(target), { recursive: true });
     fs.writeFileSync(target, 'different', 'utf8');
@@ -198,7 +200,7 @@ test('对象已存在且内容不一致：报 object-conflict，不覆盖', asyn
         operationId: 'op_conflict',
         previousPointer: null,
         nextPointer: tx.nextPointer,
-        objects: [{ sha256: sha, bytes: 3, data: Buffer.from('abc'), segments: jsonObjectSegments(sha) }],
+        objects: [{ sha256: sha, bytes: data.length, data, segments: jsonObjectSegments(sha) }],
         manifest: { segments: manifestSegments(tx.nextPointer.manifestSha256), data: tx.manifestData, sha256: tx.nextPointer.manifestSha256, bytes: tx.manifestData.length },
     });
     assert.equal(result.outcome, 'not-committed');
@@ -230,7 +232,7 @@ test('指针替换后回读失败：返回 unknown，绝不报「旧版未改」
     assert.equal(result.code, 'commit-outcome-unknown');
 });
 
-test('初始化 → 导入 → 并发阅读命令 → 重开：同 revision 的进度写入仅第一条提交', async () => {
+test('初始化 → 导入 → 并发阅读命令 → 重开：同 revision 的进度写入仅第一条提交', async (t) => {
     const root = makeTempRoot();
     const appDataRoot = makeTempRoot();
     const sourcePath = path.join(makeTempRoot(), '潮汐,手记.txt');
@@ -238,6 +240,12 @@ test('初始化 → 导入 → 并发阅读命令 → 重开：同 revision 的�
 
     const store = createVaultStore({ now: NOW });
     const bound = store.bind({ root, appDataRoot });
+    // 卷准入类拒绝（无卷查询权限的环境）属环境前置缺失，不是并发/revision-conflict 语义失败：跳过并留签名。
+    if (!bound.ok && bound.code === 'layout-rejected-unsupported-volume') {
+        t.diagnostic(`bind 被卷准入拒绝：code=${bound.code} message=${bound.message} detail=${JSON.stringify(bound.detail || null)}`);
+        t.skip(`环境无卷准入查询能力（${bound.code}）`);
+        return;
+    }
     assert.equal(bound.ok, true);
     await store.runCommand({ type: 'init', operationId: 'op_0', expectedRevision: 0 });
 

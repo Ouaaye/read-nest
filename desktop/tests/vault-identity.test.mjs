@@ -66,8 +66,14 @@ test('版本 ID 是 sourceSha256:format 且可反解析', () => {
 });
 
 test('冲突槽做 NFKC、空白折叠、大小写归一但不剥标点', () => {
+    // 依据技术方案 §2 命名清洗口径：折叠空白只把连续空白折成一个空格并裁剪首尾，不删除标点旁的单个空格；
+    // 因此第二输入必须与第一输入在折叠后逐字等值（只在首尾加空白），标点旁的空格不被吞掉。
     const slot = identity.createConflictSlot({ title: '潮汐，手记', format: 'epub' });
-    assert.equal(slot, identity.createConflictSlot({ title: '  潮汐，  手记 ', format: 'epub' }));
+    assert.equal(slot, identity.createConflictSlot({ title: '  潮汐，手记  ', format: 'epub' }));
+    assert.equal(
+        identity.createConflictSlot({ title: '潮汐  手记', format: 'epub' }),
+        identity.createConflictSlot({ title: '潮汐 手记', format: 'epub' }),
+    );
     assert.notEqual(slot, identity.createConflictSlot({ title: '潮汐手记', format: 'epub' }));
 });
 

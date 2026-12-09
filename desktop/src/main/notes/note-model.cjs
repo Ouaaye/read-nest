@@ -192,6 +192,21 @@ function normalizeStamp(stamp) {
 }
 
 /**
+ * 剥掉时间值的展示外壳（成对 `[...]` 或 `*...*`），口径与 `normalizeStamp()` 一致。
+ * 控制器常把时间写成 `[2026-12-03 20:10]`；外壳只属展示包装，剥掉后仍按原值交给 `parseInstant()`，
+ * 合法 ISO 字符串不含外壳，因此原样通过。
+ * @param {unknown} value 原始时间值。
+ * @returns {unknown} 剥壳后的值；非字符串（含 `null`、`Date`）原样返回。
+ */
+function stripInstantShell(value) {
+    if (typeof value !== 'string') return value;
+    let text = value.trim();
+    if (/^\[[^[\]]*\]$/.test(text)) text = text.slice(1, -1).trim();
+    if (/^\*[^*].*\*$/.test(text)) text = text.slice(1, -1).trim();
+    return text;
+}
+
+/**
  * 从时间戳里抽出日期文本；没有可用日期返回空串。
  * @param {unknown} stamp 时间戳。
  * @returns {string} `YYYY-MM-DD HH:mm` 形态的日期文本。
@@ -404,9 +419,10 @@ function createNote(input, context) {
     }
 
     // 只有调用方显式给出时间才展示时间；缺省为 `null`，纯划线因此自然省略时间行（技术方案 §6）。
-    const instant = draft.annotatedAt !== undefined
+    const instantInput = draft.annotatedAt !== undefined
         ? draft.annotatedAt
         : (Object.prototype.hasOwnProperty.call(draft, 'timestamp') ? draft.timestamp : null);
+    const instant = stripInstantShell(instantInput);
     const entryResult = normalizeEntry(entryInput, { now, instant });
     if (!entryResult.ok) return entryResult;
 

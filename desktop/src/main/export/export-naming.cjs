@@ -75,6 +75,8 @@ function normalizeBookName(raw) {
 
 /**
  * 判定一个书名是否可安全用作文件名主体。
+ * 去重口径：同一处不合规只报一个问题码，更具体的问题优先——命中 `trailing-dot-or-space` 时不再报
+ * `surrounding-space`，避免尾随空格一次给出两条问题码。
  * @param {string} name 已规范化的书名。
  * @returns {string[]} 问题码列表；空数组表示合规。
  */
@@ -92,7 +94,7 @@ function inspectBookName(name) {
         }
     }
     if (/[. ]$/.test(name)) problems.push('trailing-dot-or-space');
-    if (name !== name.trim()) problems.push('surrounding-space');
+    else if (name !== name.trim()) problems.push('surrounding-space');
     const base = name.split('.')[0].toUpperCase();
     if (RESERVED_DEVICE_NAMES.includes(base)) problems.push('reserved-device-name');
     if (name.length > MAX_BOOK_NAME_LENGTH) problems.push('name-too-long');
