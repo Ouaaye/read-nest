@@ -25,6 +25,9 @@ app copy1-1.js
 
 # 5. 发布打包产物
 dist/
+desktop/node_modules/
+desktop/electron-dist-cache/
+.rn-qa/
 
 # 6. 内部开发、测试与交接文件：保留本地，不进入公开历史
 AGENTS.md
