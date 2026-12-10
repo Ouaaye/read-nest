@@ -28,7 +28,7 @@ const NETWORK_FS_TYPES = Object.freeze([0x6969, 0x517b, 0xff534d42, 0xfe534d42])
 const WINDOWS_VOLUME_QUERY = String.raw`
     $ErrorActionPreference = 'Stop'
     $volumes = @(Storage\Get-Volume -FilePath $env:READNEST_VAULT_PROBE_ROOT)
-    if ($volumes.Count -eq 1 -and [int]$volumes[0].DriveType -eq 3 -and $volumes[0].FileSystem -eq 'NTFS') {
+    if ($volumes.Count -eq 1 -and ([string]$volumes[0].DriveType -in @('Fixed', '3')) -and $volumes[0].FileSystem -eq 'NTFS') {
         [Console]::Write('local-ntfs')
     }
 `;

@@ -39,6 +39,6 @@ test('connect-src 不含裸 http: 通配', () => {
 
 test('其余高风险指令未被放开', () => {
   assert.ok(SOURCE.includes(`"default-src 'none'"`));
-  assert.ok(SOURCE.includes(`"script-src 'self' 'unsafe-eval'"`));
+  assert.ok(SOURCE.includes(`"script-src 'self' 'unsafe-eval' 'sha256-`));
   assert.ok(SOURCE.includes(`"object-src 'none'"`));
 });

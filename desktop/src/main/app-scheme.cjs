@@ -90,7 +90,7 @@ function resolveAppRequest(rawUrl, { repoRoot, desktopRoot }) {
     const contentType = ALLOWED_EXTENSIONS.get(extension);
     if (!contentType) return deny(403, 'extension-not-allowed');
 
-    const candidate = path.join(mount.root, ...segments);
+    const candidate = path.join(mount.root, pathname.slice(mount.prefix.length));
     let realPath;
     let realRoot;
     try {

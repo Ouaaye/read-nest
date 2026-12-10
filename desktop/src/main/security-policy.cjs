@@ -27,7 +27,7 @@ const { APP_ORIGIN } = require('./app-scheme.cjs');
  */
 const CONTENT_SECURITY_POLICY = [
     "default-src 'none'",
-    "script-src 'self' 'unsafe-eval'",
+    "script-src 'self' 'unsafe-eval' 'sha256-xlT7aixqbc5MWYtdwdYHRUaYWvyVbCc+iCs2kq+5yUw='",
     "style-src 'self' 'unsafe-inline'",
     "img-src 'self' data: blob: https:",
     "font-src 'self' data:",
