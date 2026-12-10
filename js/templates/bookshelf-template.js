@@ -18,7 +18,7 @@ export const bookshelfTemplate = /* html */ `\
              style="border-color:var(--shelf-border-color);background:var(--shelf-bg-elevated)">
       <div class="ml-auto flex flex-wrap items-center gap-2">
         <button class="wr-shelf-btn px-3 py-1.5 rounded-full text-sm"
-                @click="fileInput.click()">＋ 导入</button>
+                @click="onImportClick(fileInput)">＋ 导入</button>
         <button class="wr-shelf-btn px-3 py-1.5 rounded-full text-sm"
                 @click="toggleBatchMode()">{{ state.isBatchMode ? '完成' : '管理' }}</button>
         <button class="wr-shelf-btn px-3 py-1.5 rounded-full text-sm"
@@ -246,7 +246,7 @@ export const bookshelfTemplate = /* html */ `\
         </div>
 
       <p v-if="!entries.length && !showArchiveFolderCard" class="text-center py-16" style="color:var(--shelf-text-secondary)">
-        书架是空的。点击「＋ 导入」或把 EPUB / PDF / MOBI / AZW3 / TXT / MD / FB2 文件拖到这里。</p>
+        {{ desktopImportEnabled ? '书架是空的。点击「＋ 导入」选择书籍。' : '书架是空的。点击「＋ 导入」或把 EPUB / PDF / MOBI / AZW3 / TXT / MD / FB2 文件拖到这里。' }}</p>
 
       <!-- 卡片视图 -->
       <section v-if="state.viewMode === 'card'" class="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 gap-5">
@@ -693,5 +693,5 @@ ${bookDetailTemplate}
       </div>
     </div>
 
-    <div v-if="state.dragOver" class="fixed inset-0 z-50 flex items-center justify-center bg-indigo-500/20 text-xl pointer-events-none">松开以导入书籍</div>
+    <div v-if="state.dragOver" class="fixed inset-0 z-50 flex items-center justify-center bg-indigo-500/20 text-xl pointer-events-none">{{ desktopImportEnabled ? '桌面版请用导入按钮选择文件' : '松开以导入书籍' }}</div>
   </div>`;

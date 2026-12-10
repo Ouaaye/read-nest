@@ -153,6 +153,8 @@ function markBookFinishedInBatch(book, finishedAt) {
 export function createBookshelfActions(context = {}) {
   const { state, db, showToast = () => {}, confirm = async () => true, scheduleSync = () => {} } = context;
   if (!state || typeof state !== 'object') throw new TypeError('缺少书架响应式状态');
+  const desktopImportEnabled = Boolean(globalThis.readnestDesktop);
+  let desktopImportInFlight = false;
 
   const getBooks = typeof context.getBooks === 'function' ? context.getBooks : () => [];
   const setBooks = typeof context.setBooks === 'function' ? context.setBooks : () => {};
@@ -593,6 +595,7 @@ export function createBookshelfActions(context = {}) {
       return;
     }
     if (!book) return;
+    if (desktopImportEnabled && book.recordId) return context.openDetail?.(book.id);
     if (book.isPlaceholder || !book.file) context.openMount?.(book.id);
     else context.openDetail?.(book.id);
   }
@@ -819,17 +822,51 @@ export function createBookshelfActions(context = {}) {
   }
 
   function onPickFiles(event) {
+    if (desktopImportEnabled) {
+      event.target.value = '';
+      toast('桌面版请用导入按钮选择文件');
+      return;
+    }
     return importFiles(event.target.files).finally(() => { event.target.value = ''; });
+  }
+
+  /** 书架导入按钮：网页委托文件选择器，桌面等待金库提交并回读。 */
+  async function onImportClick(fileInput) {
+    if (!desktopImportEnabled) return fileInput.click();
+    if (desktopImportInFlight) return;
+    desktopImportInFlight = true;
+    try {
+      const { importVaultBook } = await import('/vault-bookshelf.mjs');
+      const result = await importVaultBook({
+        vault: globalThis.readnestDesktop.vault, parseBookFile: context.parseBookFile, deepToRaw, confirm: ask,
+      });
+      if (!result) return;
+      setBooks(result.books);
+      const message = result.result === 'already-exists' ? '已在金库中' : result.result === 'replaced' ? '已覆盖' : '已导入';
+      toast(`《${result.book.title}》${message}`);
+    } catch (error) {
+      toast(`桌面导入未完成：${error.message}`);
+    } finally {
+      desktopImportInFlight = false;
+    }
   }
 
   function onDrop(event) {
     state.dragOver = false;
+    if (desktopImportEnabled) {
+      if (event.dataTransfer?.files?.length) toast('桌面版请用导入按钮选择文件');
+      return;
+    }
     return importFiles(event.dataTransfer?.files);
   }
 
   /** 把文件挂载到当前占位书；想读占位与真书 id 不同时继承标签/置顶并墓碑化占位。 */
   async function mountBookFile(file) {
     if (!file) return;
+    if (desktopImportEnabled) {
+      toast('桌面版请用导入按钮选择文件');
+      return;
+    }
     const target = mountBook.value;
     const imported = await importBookFile(file, { detectWishCandidates: false });
     if (target && imported && imported.id !== target.id && context.isWish?.(target)) {
@@ -1363,6 +1400,8 @@ export function createBookshelfActions(context = {}) {
     importFiles,
     retryWishMerge,
     onPickFiles,
+    onImportClick,
+    desktopImportEnabled,
     onDrop,
     mountBookFile,
     onMountPick,

@@ -1330,6 +1330,7 @@ export function createSettingsActions(options) {
     db,
     getDefaultProfile,
     getBooks,
+    setBooks,
     getReadingLogs,
     onGistSaved,
     onAIConfigChanged,
@@ -1793,6 +1794,7 @@ export function createSettingsActions(options) {
           state.settings.vaultBound = true;
           state.settings.vaultName = resolveDesktopVaultName(payload.status);
         }
+        if (setBooks) setBooks((await (await import('/vault-bookshelf.mjs')).loadVaultBooks(desktopVault)).books);
         showToast(`已绑定本地目录「${state.settings.vaultName || '本地金库'}」`);
       } finally {
         state.settings.vaultBusy = '';
@@ -1831,6 +1833,7 @@ export function createSettingsActions(options) {
           return;
         }
         await refreshDesktopVaultStatus(desktopVault);
+        if (setBooks) setBooks((await (await import('/vault-bookshelf.mjs')).loadVaultBooks(desktopVault)).books);
         showToast('已解除本地工作区绑定');
       } finally {
         state.settings.vaultBusy = '';

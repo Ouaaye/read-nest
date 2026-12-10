@@ -12,6 +12,8 @@
 'use strict';
 
 const { dialog } = require('electron');
+const fs = require('node:fs');
+const path = require('node:path');
 
 const { assertTrustedSender } = require('../ipc-sender.cjs');
 const {
@@ -22,6 +24,7 @@ const {
 const { VAULT_ERROR_CODES, isVaultError } = require('./vault-errors.cjs');
 const { assertSha256Hex } = require('./vault-paths.cjs');
 const { COMMAND_TYPES } = require('./vault-reducer.cjs');
+const { MAX_READ_CHUNK_BYTES } = require('./vault-store.cjs');
 const { IMPORT_INTENTS } = require('../import/import-flow.cjs');
 
 /** 金库通道表；`src/preload/preload.cjs` 内联同一份常量。 */
@@ -142,6 +145,50 @@ function projectShelfEntry(record) {
     for (const field of SHELF_FIELDS) entry[field] = record[field] === undefined ? null : record[field];
     entry.noteCount = Array.isArray(record.notes) ? record.notes.filter((note) => !note.isDeleted).length : 0;
     return entry;
+}
+
+/**
+ * 读取待导入源的一段字节。复用注册校验，临时复核令牌只在本次同步调用内存活。
+ * @param {Object} registry Main 书源登记表。
+ * @param {Object} payload 待导入令牌和可选段范围。
+ * @returns {Object} 与金库书源一致的段数据，待导入源尚无已提交摘要。
+ */
+function readPendingSourceRange(registry, payload) {
+    const source = registry.resolve(payload.sourceToken);
+    if (!source) throw vaultError(VAULT_ERROR_CODES.SOURCE_NOT_FOUND, '书源令牌无效或已失效。');
+
+    const checked = registry.register({ filePath: source.realPath });
+    if (!checked.ok) throw vaultError(checked.code, checked.message);
+    const checkedToken = checked.value.sourceToken;
+    const current = registry.resolve(checkedToken);
+    registry.forget(checkedToken);
+    const changed = () => vaultError(VAULT_ERROR_CODES.SOURCE_NOT_FOUND, '书源已变化或不可访问，请重新选择文件。');
+    if (current.realPath !== source.realPath || current.bytes !== source.bytes) throw changed();
+
+    const totalBytes = source.bytes;
+    const offset = payload.offset === undefined ? 0 : payload.offset;
+    if (!Number.isSafeInteger(offset) || offset < 0 || offset >= totalBytes) {
+        throw vaultError(VAULT_ERROR_CODES.READ_RANGE_INVALID, '读取起点越界。');
+    }
+    const length = payload.length === undefined ? Math.min(totalBytes - offset, MAX_READ_CHUNK_BYTES) : payload.length;
+    if (!Number.isSafeInteger(length) || length <= 0 || length > MAX_READ_CHUNK_BYTES || offset + length > totalBytes) {
+        throw vaultError(VAULT_ERROR_CODES.READ_RANGE_INVALID, '读取长度越界或超过单次上限。');
+    }
+
+    const bytes = Buffer.allocUnsafe(length);
+    try {
+        const handle = fs.openSync(source.realPath, 'r');
+        try {
+            const stats = fs.fstatSync(handle);
+            if (!stats.isFile() || stats.size !== totalBytes) throw changed();
+            if (fs.readSync(handle, bytes, 0, length, offset) !== length) throw changed();
+        } finally {
+            fs.closeSync(handle);
+        }
+    } catch {
+        throw changed();
+    }
+    return { offset, length, totalBytes, sha256: null, format: path.extname(source.fileName).slice(1).toLowerCase(), bytes };
 }
 
 /** 机器配置里承载金库绑定的键；只此一个键由绑定流程写入或移除。 */
@@ -395,7 +442,11 @@ function registerVaultIpcHandlers({ ipcMain, getMainWindow, services }) {
 
     handle(VAULT_CHANNELS.READ_SOURCE, (payload) => {
         if (!isPlainPayload(payload)) throw asVaultError('读取载荷必须是对象。');
-        const range = store.readSourceRange({
+        const pending = Object.hasOwn(payload, 'sourceToken');
+        if (pending && (Object.hasOwn(payload, 'recordId') || Object.hasOwn(payload, 'versionId'))) {
+            throw asVaultError('待导入书源令牌与金库记录只能选择一种。');
+        }
+        const range = pending ? readPendingSourceRange(sourceRegistry, payload) : store.readSourceRange({
             recordId: requireRecordId(payload.recordId),
             versionId: requireVersionId(payload.versionId),
             offset: payload.offset,

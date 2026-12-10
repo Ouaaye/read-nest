@@ -215,7 +215,7 @@ export async function bootstrap() {
   } catch (error) {
     console.warn('[settings] IndexedDB 配置快照回填跳过', error);
   }
-  const storedBooks = await db.getAllBooks();
+  const storedBooks = globalThis.readnestDesktop ? (await (await import('/vault-bookshelf.mjs')).loadVaultBooks()).books : await db.getAllBooks();
 
   // ── 偏好 ──
   const settingsState = createSettingsState();
@@ -546,6 +546,7 @@ export async function bootstrap() {
     db,
     vaultAdapter: fsAdapter,
     getDefaultProfile: () => aiChatController.defaultAIProfile.value,
+    setBooks: (books) => { shelf.books = books; },
     getBooks: () => shelf.books,
     getReadingLogs: () => db.getReadingLogs(),
     onGistSaved: (token, gistId) => {
