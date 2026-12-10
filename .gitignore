@@ -51,3 +51,6 @@ __dispatch*
 .sandbox/
 test-results/
 playwright-report/
+desktop/vendor/*
+!desktop/vendor/LICENSES.template.md
+!desktop/vendor/manifest.template.json
