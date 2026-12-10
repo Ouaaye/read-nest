@@ -6,6 +6,8 @@
  *
  * 输入：仓库根默认取本文件上级两级；可由 `--repo` 覆盖。
  * 输出：装配根绝对路径与逐项文件数/字节数；必需前置缺失时打印 `STAGE-PACKAGE-NOT-RUN` 并退出码 2。
+ * staging 根另生成装配 manifest（`name`/`productName`/`version`/`main`），供 `@electron/packager`
+ * 从根位置识别应用；`main` 固定重写为 `desktop/src/main/main.cjs`，开发字段不进入产物。
  * 副作用：`dist/desktop/staging/` 下整目录重建（先删后建，只在本目录内）。
  * 边界：不复制 `desktop/tests`、`node_modules`、`handoff/`、`docs/`、`scripts/`、真实书库与金库；
  * 不修改任何源目录，只读取。
@@ -86,6 +88,38 @@ for (const entry of ENTRIES) {
     const size = measure(targetAbs);
     report.push({ entry: entry.target, files: size.files, bytes: size.bytes });
 }
+
+/**
+ * 读取 `desktop/package.json` 并生成 staging 根装配 manifest。
+ * 只保留运行时清单必需字段，丢弃 `scripts`、`devDependencies` 等开发字段。
+ * @returns {Object} 装配 manifest。
+ */
+function buildStagingManifest() {
+    const packageFile = path.join(desktopRoot, 'package.json');
+    let pkg;
+    try {
+        pkg = JSON.parse(fs.readFileSync(packageFile, 'utf8'));
+    } catch (error) {
+        console.log(`STAGE-PACKAGE-FAIL: 无法读取 ${packageFile}：${error?.message || error}`);
+        process.exit(2);
+    }
+    if (!pkg || typeof pkg.name !== 'string' || !pkg.name || typeof pkg.version !== 'string' || !pkg.version) {
+        console.log(`STAGE-PACKAGE-FAIL: ${packageFile} 缺少有效的 name/version`);
+        process.exit(2);
+    }
+    return {
+        name: pkg.name,
+        productName: typeof pkg.productName === 'string' && pkg.productName ? pkg.productName : 'ReadNest',
+        version: pkg.version,
+        main: 'desktop/src/main/main.cjs',
+    };
+}
+
+const stagingManifest = buildStagingManifest();
+const stagingManifestPath = path.join(stagingRoot, 'package.json');
+fs.writeFileSync(stagingManifestPath, `${JSON.stringify(stagingManifest, null, 2)}\n`, 'utf8');
+const manifestSize = measure(stagingManifestPath);
+report.push({ entry: 'package.json', files: manifestSize.files, bytes: manifestSize.bytes });
 
 const total = report.reduce((acc, row) => ({ files: acc.files + row.files, bytes: acc.bytes + row.bytes }), { files: 0, bytes: 0 });
 for (const row of report) {

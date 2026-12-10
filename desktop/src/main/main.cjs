@@ -23,8 +23,6 @@ const {
     resolveAppDataRoot,
     ensureAppDataSkeleton,
     readMachineConfig,
-    writeMachineConfig,
-    MACHINE_CONFIG_SCHEMA_VERSION,
 } = require('./app-data-paths.cjs');
 const { registerIpcHandlers, registerLauncherIpcHandlers } = require('./ipc-registry.cjs');
 const { createMemoryStore } = require('./storage/memory-store.cjs');
@@ -34,7 +32,7 @@ const { createProgressCoalescer } = require('./progress-coalescer.cjs');
 const { createImportFlow } = require('./import/import-flow.cjs');
 const { COMMAND_TYPES } = require('./vault/vault-reducer.cjs');
 const { createVaultFs } = require('./vault/vault-fs.cjs');
-const { registerVaultIpcHandlers } = require('./vault/vault-ipc.cjs');
+const { registerVaultIpcHandlers, persistVaultBinding } = require('./vault/vault-ipc.cjs');
 const { createBackupDestinations } = require('./backup/backup-destinations.cjs');
 const { createBackupFlow } = require('./backup/backup-flow.cjs');
 const { createRestoreFlow } = require('./backup/restore-flow.cjs');
@@ -157,38 +155,6 @@ function getRuntimeInfo() {
 }
 
 /**
- * 把已通过准入的金库绑定写进机器配置；写失败不阻断本次绑定，但要留可观测日志。
- * 机器配置只在应用资料目录，不随金库备份；真实书库路径只在本机配置里。
- * @param {Object} status 绑定后的状态摘要。
- * @returns {{ok: boolean, reason?: string}} 持久化结果。
- */
-function persistVaultBinding(status) {
-    const current = readMachineConfig(appDataRoot);
-    // 事务性：损坏或不可读的机器配置不得当成空配置整体覆盖，否则会静默丢掉既有绑定与集成配置。
-    if (!current.ok && current.reason !== 'missing') {
-        console.error('[desktop] 机器配置不可用（' + current.reason + '），本次绑定只保留在内存，未写入磁盘。');
-        return { ok: false, reason: current.reason };
-    }
-    const base = current.ok ? current.value : {};
-    const next = {
-        ...base,
-        schemaVersion: MACHINE_CONFIG_SCHEMA_VERSION,
-        // 金库根属机器绑定，只在应用资料里；它不进金库、不随备份走。
-        vault: {
-            vaultId: status.vaultId,
-            revision: status.revision,
-            root: status.vaultRoot,
-            boundAt: new Date().toISOString(),
-        },
-    };
-    const written = writeMachineConfig(appDataRoot, next);
-    if (!written.ok) {
-        console.error(`[desktop] 金库绑定未能写入机器配置：${written.reason}`);
-    }
-    return written;
-}
-
-/**
  * 启动时按机器配置恢复金库绑定：只做核验与只读故障识别，失败不静默重建。
  * 路径被替换成另一个金库（vaultId 不符）时释放锁并保持未绑定，把决定权留给用户。
  * @returns {{ok: boolean, state?: string, code?: string, reason?: string}} 恢复结果。
@@ -278,7 +244,7 @@ async function startDesktopShell() {
             sourceRegistry,
             importFlow,
             coalescer: progressCoalescer,
-            persistBinding: persistVaultBinding,
+            persistBinding: (status) => persistVaultBinding(appDataRoot, status),
             installRoots: [DESKTOP_ROOT, appDataRoot],
         },
     });

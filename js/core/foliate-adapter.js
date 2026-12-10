@@ -303,6 +303,25 @@ function normalizeToc(items) {
 }
 
 /**
+ * 让出一帧，等待 foliate paginator 的延迟回调（setStyles 内的 requestAnimationFrame）
+ * 在视图仍有效时跑完。页面隐藏等 rAF 不触发的情况下最多等 50ms，避免销毁悬挂。
+ * @returns {Promise<void>}
+ */
+function nextFrame() {
+    if (typeof globalThis.requestAnimationFrame !== 'function') return Promise.resolve();
+    return new Promise((resolve) => {
+        let settled = false;
+        const done = () => {
+            if (settled) return;
+            settled = true;
+            resolve();
+        };
+        globalThis.requestAnimationFrame(done);
+        setTimeout(done, 50);
+    });
+}
+
+/**
  * Foliate-js 适配器：封装挂载、排版、导航、选区与高亮。
  */
 export class FoliateAdapter {
@@ -1158,12 +1177,34 @@ export class FoliateAdapter {
         button.title = finished ? '本书已标记为读完' : '将本书标记为读完';
     }
 
-    /** 销毁视图并释放全部监听，之后实例不可再用。 */
-    destroy() {
+    /**
+     * 销毁视图并释放全部监听，之后实例不可再用。
+     * 先让出一帧再拆视图：paginator 的 setStyles 会把背景读取排进 rAF，若同一帧内
+     * destroy 把 `#view` 置空，延迟回调会访问 `null.document`（foliate 上游缺陷）。
+     * @returns {Promise<void>} 拆解完成；重复调用幂等。
+     */
+    async destroy() {
         if (this._destroyed) return;
         this._destroyed = true;
         this._noteNavigationGeneration++;
         this._layoutGeneration++;
+
+        // quote 索引资源是纯内存状态，必须在让帧前同步释放：既有同步契约
+        // （B-13）在 destroy() 调用返回后立即断言观察器已断开、缓存已替换。
+        // 这不影响让帧规避 paginator 竞态——视图拆解仍留在 await 之后。
+        // quote 索引观察器必须在销毁时全部断开，避免回调持有已销毁适配器。
+        for (const observer of this._quoteObservers) {
+            try {
+                observer.disconnect();
+            } catch (error) {
+                console.warn('[foliate-adapter] 清理 quote 索引观察器失败:', error);
+            }
+        }
+        this._quoteObservers.clear();
+        this._quoteIndexCache = new WeakMap();
+
+        // 等已排队的 paginator rAF 在视图有效时跑完，再执行不可逆拆解。
+        await nextFrame();
 
         // 清理章节导航栏
         for (const doc of this._navEntries.keys()) {
@@ -1179,17 +1220,6 @@ export class FoliateAdapter {
             }
         }
         this._docCleanups.clear();
-
-        // quote 索引观察器必须在销毁时全部断开，避免回调持有已销毁适配器。
-        for (const observer of this._quoteObservers) {
-            try {
-                observer.disconnect();
-            } catch (error) {
-                console.warn('[foliate-adapter] 清理 quote 索引观察器失败:', error);
-            }
-        }
-        this._quoteObservers.clear();
-        this._quoteIndexCache = new WeakMap();
 
         this._paintedNotes.clear();
         try {

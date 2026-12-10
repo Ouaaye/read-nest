@@ -14,6 +14,11 @@
 const { dialog } = require('electron');
 
 const { assertTrustedSender } = require('../ipc-sender.cjs');
+const {
+    readMachineConfig,
+    writeMachineConfig,
+    MACHINE_CONFIG_SCHEMA_VERSION,
+} = require('../app-data-paths.cjs');
 const { VAULT_ERROR_CODES, isVaultError } = require('./vault-errors.cjs');
 const { assertSha256Hex } = require('./vault-paths.cjs');
 const { COMMAND_TYPES } = require('./vault-reducer.cjs');
@@ -139,6 +144,67 @@ function projectShelfEntry(record) {
     return entry;
 }
 
+/** 机器配置里承载金库绑定的键；只此一个键由绑定流程写入或移除。 */
+const VAULT_CONFIG_KEY = 'vault';
+
+/**
+ * 把已通过准入的金库绑定写进机器配置；写失败不阻断本次绑定，但要留可观测日志。
+ * 机器配置只在应用资料目录，不随金库备份；真实书库路径只在本机配置里。
+ * @param {string} appDataRoot 应用资料根目录。
+ * @param {Object} status 绑定后的状态摘要，需含 `vaultId`、`revision` 与 `vaultRoot`。
+ * @returns {{ok: boolean, reason?: string}} 持久化结果。
+ */
+function persistVaultBinding(appDataRoot, status) {
+    const current = readMachineConfig(appDataRoot);
+    // 事务性：损坏或不可读的机器配置不得当成空配置整体覆盖，否则会静默丢掉既有绑定与集成配置。
+    if (!current.ok && current.reason !== 'missing') {
+        console.error('[vault-ipc] 机器配置不可用（' + current.reason + '），本次绑定只保留在内存，未写入磁盘。');
+        return { ok: false, reason: current.reason };
+    }
+    const base = current.ok ? current.value : {};
+    const next = {
+        ...base,
+        schemaVersion: MACHINE_CONFIG_SCHEMA_VERSION,
+        // 金库根属机器绑定，只在应用资料里；它不进金库、不随备份走。
+        [VAULT_CONFIG_KEY]: {
+            vaultId: status.vaultId,
+            revision: status.revision,
+            root: status.vaultRoot,
+            boundAt: new Date().toISOString(),
+        },
+    };
+    const written = writeMachineConfig(appDataRoot, next);
+    if (!written.ok) {
+        console.error(`[vault-ipc] 金库绑定未能写入机器配置：${written.reason}`);
+    }
+    return written;
+}
+
+/**
+ * 解除绑定时移除机器配置的 `vault` 键，保留其余节与 schemaVersion。
+ * 配置缺失按「本来就没有绑定」处理且不新建文件；损坏或不可读时拒绝写入，
+ * 绝不当成空配置覆盖（否则会静默丢掉其他节的配置）。重复调用幂等。
+ * @param {string} appDataRoot 应用资料根目录。
+ * @returns {{ok: boolean, removed: boolean, reason?: string}} 清除结果；`removed` 表示本次是否真的删掉键。
+ */
+function clearVaultBinding(appDataRoot) {
+    const current = readMachineConfig(appDataRoot);
+    if (!current.ok) {
+        if (current.reason === 'missing') return { ok: true, removed: false, reason: 'missing' };
+        console.error(`[vault-ipc] 机器配置不可用（${current.reason}），解绑未写入磁盘，保留原文件。`);
+        return { ok: false, removed: false, reason: current.reason };
+    }
+    if (!(VAULT_CONFIG_KEY in current.value)) return { ok: true, removed: false };
+    const next = { ...current.value };
+    delete next[VAULT_CONFIG_KEY];
+    const written = writeMachineConfig(appDataRoot, next);
+    if (!written.ok) {
+        console.error(`[vault-ipc] 解绑未能写入机器配置：${written.reason}`);
+        return { ok: false, removed: false, reason: written.reason };
+    }
+    return { ok: true, removed: true };
+}
+
 /**
  * 注册金库通道。
  * @param {{ipcMain: Object, getMainWindow: Function, services: Object}} options 依赖。
@@ -203,7 +269,16 @@ function registerVaultIpcHandlers({ ipcMain, getMainWindow, services }) {
         return { state: status.state, bound: true, status };
     });
 
-    handle(VAULT_CHANNELS.CLOSE, () => ({ released: store.close() }));
+    handle(VAULT_CHANNELS.CLOSE, () => {
+        const released = store.close();
+        // 只有锁真正释放（或本就没锁）才清除机器绑定：释放异常时保留磁盘绑定，
+        // 避免「界面已解绑、磁盘仍绑定」与「锁没放掉却先删了绑定」两种半开状态叠加。
+        if (released !== 'released' && released !== 'not-locked') {
+            console.error(`[ipc:vault] 解绑时金库锁释放异常：${released}；机器绑定保持原样。`);
+            return { released, binding: { ok: false, removed: false, reason: 'lock-release-failed' } };
+        }
+        return { released, binding: clearVaultBinding(appDataRoot) };
+    });
 
     handle(VAULT_CHANNELS.SHELF, () => {
         const manifest = store.readManifest();
@@ -351,6 +426,9 @@ module.exports = {
     VAULT_CHANNELS,
     SOURCE_FILTERS,
     SHELF_FIELDS,
+    VAULT_CONFIG_KEY,
     projectShelfEntry,
+    persistVaultBinding,
+    clearVaultBinding,
     registerVaultIpcHandlers,
 };
