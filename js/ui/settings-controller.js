@@ -1637,8 +1637,92 @@ export function createSettingsActions(options) {
     }
   });
 
+  /**
+   * 返回桌面预加载桥的金库面；只在桥完整暴露 `choose` 时启用，网页线返回 null。
+   * @returns {{choose: Function, close?: Function, status?: Function}|null} 桌面金库桥。
+   */
+  function resolveDesktopVaultBridge() {
+    return typeof globalThis.readnestDesktop?.vault?.choose === 'function'
+      ? globalThis.readnestDesktop.vault
+      : null;
+  }
+
+  /**
+   * 解包 Main 侧 `{ok,value}` 信封；兼容桥直接返回 CHOOSE 载荷的测试夹具。
+   * @param {unknown} result IPC 返回值。
+   * @returns {{ok: boolean, value?: any, code?: string, message?: string}} 解包结果。
+   */
+  function unwrapDesktopVaultEnvelope(result) {
+    if (!result || typeof result !== 'object') {
+      return { ok: false, code: 'invalid-response', message: '桌面桥未返回有效结果' };
+    }
+    if (result.ok === true) return { ok: true, value: result.value };
+    if (result.ok === false) {
+      return {
+        ok: false,
+        code: result.code || 'unknown',
+        message: result.message || '桌面桥调用失败',
+      };
+    }
+    return { ok: true, value: result };
+  }
+
+  /**
+   * 从主进程状态里取可展示的金库名；状态按隐私约定不含绝对路径，缺失时回退固定文案。
+   * @param {Object|null} status `vault.status()` 值。
+   * @returns {string} 展示名。
+   */
+  function resolveDesktopVaultName(status) {
+    const candidates = [
+      status?.name,
+      status?.vaultName,
+      status?.label,
+      status?.directoryName,
+      status?.displayName,
+    ];
+    const name = candidates.find(value => typeof value === 'string' && value.trim());
+    return name ? name.trim() : '本地金库';
+  }
+
+  /**
+   * 把主进程状态写回 UI；绑定成功时直接采用 CHOOSE 返回的 `status`，不额外查询。
+   * @param {Object|null} status 主进程状态载荷。
+   * @returns {boolean} 是否处于已绑定可用态。
+   */
+  function applyDesktopVaultStatus(status) {
+    const normalized = status && typeof status === 'object' ? status : {};
+    const bound = normalized.bound === true || normalized.state === 'ready' || normalized.state === 'uninitialized';
+    state.settings.vaultBound = bound;
+    state.settings.vaultName = bound ? resolveDesktopVaultName(normalized) : '';
+    return bound;
+  }
+
+  /**
+   * 桌面桥状态刷新：绑定状态完全取自主进程，不读取 File System Access 句柄。
+   * @param {Object} bridge 桌面金库桥。
+   * @returns {Promise<void>} 状态写回 `state.settings` 后兑现。
+   */
+  async function refreshDesktopVaultStatus(bridge) {
+    state.settings.vaultSupported = true;
+    try {
+      if (typeof bridge.status !== 'function') throw new Error('桌面金库桥缺少 status 方法');
+      const envelope = unwrapDesktopVaultEnvelope(await bridge.status());
+      if (!envelope.ok) throw new Error(`${envelope.code}：${envelope.message}`);
+      applyDesktopVaultStatus(envelope.value);
+    } catch (error) {
+      console.warn('[settings-controller] 桌面金库状态读取失败', error);
+      state.settings.vaultBound = false;
+      state.settings.vaultName = '';
+    }
+  }
+
   /** 读取已持久化目录句柄，只展示状态，不在设置面板打开时申请额外权限。 */
   async function refreshWorkspaceStatus() {
+    const desktopVault = resolveDesktopVaultBridge();
+    if (desktopVault) {
+      await refreshDesktopVaultStatus(desktopVault);
+      return;
+    }
     if (!vaultAdapter) {
       state.settings.vaultSupported = false;
       state.settings.vaultBound = false;
@@ -1676,6 +1760,45 @@ export function createSettingsActions(options) {
   }
 
   const bindWorkspaceDirectory = safe(async () => {
+    const desktopVault = resolveDesktopVaultBridge();
+    if (desktopVault) {
+      state.settings.vaultBusy = 'bind';
+      try {
+        const envelope = unwrapDesktopVaultEnvelope(await desktopVault.choose());
+        if (!envelope.ok) {
+          showToast(`本地目录绑定失败：${envelope.code}｜${envelope.message}`, 5200);
+          return;
+        }
+        const payload = envelope.value && typeof envelope.value === 'object' ? envelope.value : {};
+        switch (payload.state) {
+          case 'canceled':
+            showToast('已取消本地目录授权');
+            return;
+          case 'rejected':
+            showToast(`本地目录被拒绝：${payload.code || 'unknown'}｜${payload.message || '未提供原因'}`, 5200);
+            return;
+          case 'fault':
+            applyDesktopVaultStatus(payload.status);
+            showToast(`本地金库进入故障态${payload.status?.fault?.code ? `（${payload.status.fault.code}）` : ''}，请检查后重试`, 6000);
+            return;
+          default:
+            break;
+        }
+        if (payload.bound !== true) {
+          showToast('本地金库绑定未完成，请检查目录后重试', 5200);
+          return;
+        }
+        const bound = applyDesktopVaultStatus(payload.status);
+        if (!bound) {
+          state.settings.vaultBound = true;
+          state.settings.vaultName = resolveDesktopVaultName(payload.status);
+        }
+        showToast(`已绑定本地目录「${state.settings.vaultName || '本地金库'}」`);
+      } finally {
+        state.settings.vaultBusy = '';
+      }
+      return;
+    }
     if (!vaultAdapter || typeof vaultAdapter.bindDirectory !== 'function') {
       throw new Error('本地工作区适配器未就绪');
     }
@@ -1697,6 +1820,23 @@ export function createSettingsActions(options) {
   });
 
   const unbindWorkspaceDirectory = safe(async () => {
+    const desktopVault = resolveDesktopVaultBridge();
+    if (desktopVault) {
+      state.settings.vaultBusy = 'unbind';
+      try {
+        if (typeof desktopVault.close !== 'function') throw new Error('桌面金库桥缺少 close 方法');
+        const envelope = unwrapDesktopVaultEnvelope(await desktopVault.close());
+        if (!envelope.ok) {
+          showToast(`解除本地目录绑定失败：${envelope.code}｜${envelope.message}`, 5200);
+          return;
+        }
+        await refreshDesktopVaultStatus(desktopVault);
+        showToast('已解除本地工作区绑定');
+      } finally {
+        state.settings.vaultBusy = '';
+      }
+      return;
+    }
     if (!vaultAdapter || typeof vaultAdapter.unbindDirectory !== 'function') {
       throw new Error('本地工作区适配器未就绪');
     }

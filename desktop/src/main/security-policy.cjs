@@ -19,7 +19,9 @@ const { APP_ORIGIN } = require('./app-scheme.cjs');
  * 桌面壳 CSP。
  * - `script-src 'unsafe-eval'`：Vue 全局构建含运行时模板编译器，`js/app.js` 用字符串模板，需 `new Function`。
  * - `style-src 'unsafe-inline'`：`js/templates/app-style.js` 与适配器注入 `<style>` 与元素内联样式。
- * - `connect-src https:`：AI 伴读与查词的 baseUrl 由用户配置，无法静态枚举；本轮为临时口径，收紧需后续轮按配置生成白名单。
+ * - `connect-src 'self' https:`：AI 伴读与查词的 baseUrl 由用户配置，无法静态枚举；另放行
+ *   `http://127.0.0.1:*` 与 `http://localhost:*` 供本机 AI 网关，其余 http 一律拒绝。
+ *   本轮仍为临时口径，收紧需后续轮按配置生成白名单。
  * - `img-src https:`：阅读榜封面来自远端图床，去掉会回退封面显示。
  * - `frame-src`/`worker-src` 的 blob: 与 data:：foliate 正文 iframe 与 pdf.js Worker 的加载形态，真机未验证。
  */
@@ -29,7 +31,7 @@ const CONTENT_SECURITY_POLICY = [
     "style-src 'self' 'unsafe-inline'",
     "img-src 'self' data: blob: https:",
     "font-src 'self' data:",
-    "connect-src 'self' https:",
+    "connect-src 'self' https: http://127.0.0.1:* http://localhost:*",
     "frame-src 'self' blob: data:",
     "worker-src 'self' blob:",
     "object-src 'none'",
