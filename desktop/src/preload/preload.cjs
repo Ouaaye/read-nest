@@ -38,6 +38,7 @@ const VAULT_CHANNELS = Object.freeze({
     WRITE_NOTE: 'readnest:vault:write-note',
     READ_NOTES: 'readnest:vault:read-notes',
     READ_SOURCE: 'readnest:vault:read-source',
+    READ_COVER: 'readnest:vault:read-cover',
 });
 
 /** 备份通道；与 `src/main/backup/backup-ipc.cjs` 的 `BACKUP_CHANNELS` 逐字一致。 */
@@ -100,6 +101,7 @@ contextBridge.exposeInMainWorld('readnestDesktop', {
         writeNote: (request) => ipcRenderer.invoke(VAULT_CHANNELS.WRITE_NOTE, request),
         readNotes: (request) => ipcRenderer.invoke(VAULT_CHANNELS.READ_NOTES, request),
         readSource: (request) => ipcRenderer.invoke(VAULT_CHANNELS.READ_SOURCE, request),
+        readCover: (request) => ipcRenderer.invoke(VAULT_CHANNELS.READ_COVER, request),
     },
     backup: {
         chooseDestination: () => ipcRenderer.invoke(BACKUP_CHANNELS.CHOOSE_DESTINATION),

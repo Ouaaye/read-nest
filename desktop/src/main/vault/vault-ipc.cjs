@@ -43,6 +43,7 @@ const VAULT_CHANNELS = Object.freeze({
     WRITE_NOTE: 'readnest:vault:write-note',
     READ_NOTES: 'readnest:vault:read-notes',
     READ_SOURCE: 'readnest:vault:read-source',
+    READ_COVER: 'readnest:vault:read-cover',
 });
 
 /** 书源选择器只放行首版支持的格式；其余扩展名在 Main 就拒绝。 */
@@ -62,6 +63,8 @@ const SHELF_FIELDS = Object.freeze([
     'position',
     'createdAt',
     'updatedAt',
+    'chapters',
+    'coverObject',
 ]);
 
 /**
@@ -437,6 +440,22 @@ function registerVaultIpcHandlers({ ipcMain, getMainWindow, services }) {
             recordId: record.recordId,
             versionId,
             notes: record.notes.filter((note) => note.versionId === versionId),
+        };
+    });
+
+    handle(VAULT_CHANNELS.READ_COVER, (payload) => {
+        if (!isPlainPayload(payload)) throw asVaultError('封面读取载荷必须是对象。');
+        const cover = store.readCover({
+            recordId: requireRecordId(payload.recordId),
+            versionId: requireVersionId(payload.versionId),
+        });
+        return {
+            offset: 0,
+            length: cover.bytes.length,
+            totalBytes: cover.totalBytes,
+            sha256: cover.sha256,
+            mimeType: cover.mimeType,
+            base64: cover.bytes.toString('base64'),
         };
     });
 

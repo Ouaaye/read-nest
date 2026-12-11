@@ -13,20 +13,44 @@ function unwrap(envelope) {
 }
 
 /**
+ * 按投影里的 coverObject 走窄读通道取封面字节；失败只降级为无封面，不影响书架加载。
+ * @param {Object} vault 桌面金库桥。
+ * @param {Object} book 书架投影条目。
+ * @returns {Promise<string|null>} 可直接给 img.src 的 DataURL；无封面或读取失败返回 null。
+ */
+async function readCoverDataUrl(vault, book) {
+    if (!book?.coverObject || typeof vault?.readCover !== 'function') return null;
+    try {
+        const cover = unwrap(await vault.readCover({ recordId: book.recordId, versionId: book.versionId }));
+        if (typeof cover?.base64 !== 'string' || !cover.base64) return null;
+        const mimeType = typeof cover.mimeType === 'string' && /^image\//.test(cover.mimeType)
+            ? cover.mimeType
+            : 'image/jpeg';
+        return `data:${mimeType};base64,${cover.base64}`;
+    } catch (error) {
+        console.warn(`[vault-bookshelf] 封面读取失败，按无封面显示：${book.recordId} ${error?.message || error}`);
+        return null;
+    }
+}
+
+/**
  * 读取金库书架快照。recordId 用于书架条目键，bookId 保留为内容指纹。
+ * 有 coverObject 的条目并行取回封面字节并挂成 coverImage；单本失败只降级本本。
  * @param {Object} [vault] 桌面金库桥。
  * @returns {Promise<{status: Object, books: Object[]}>} 含 revision 的书架投影。
  */
 export async function loadVaultBooks(vault = globalThis.readnestDesktop.vault) {
     const { books, status } = unwrap(await vault.shelf());
-    return {
-        status,
-        books: books.map((book) => ({
-            ...book,
-            id: book.recordId,
-            readingStatus: { active: 'reading', imported: 'unread' }[book.status] || book.status,
-        })),
-    };
+    const projected = books.map((book) => ({
+        ...book,
+        id: book.recordId,
+        readingStatus: { active: 'reading', imported: 'unread' }[book.status] || book.status,
+    }));
+    await Promise.all(projected.map(async (book) => {
+        const coverImage = await readCoverDataUrl(vault, book);
+        if (coverImage) book.coverImage = coverImage;
+    }));
+    return { status, books: projected };
 }
 
 /**

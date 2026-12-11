@@ -15,6 +15,9 @@
 
 const { APP_ORIGIN } = require('./app-scheme.cjs');
 
+/** 本机 AI 网关可用的 loopback 主机；只补这两个，不放行任意 http。 */
+const LOOPBACK_HOSTS = new Set(['127.0.0.1', 'localhost']);
+
 /**
  * 桌面壳 CSP。
  * - `script-src 'unsafe-eval'`：Vue 全局构建含运行时模板编译器，`js/app.js` 用字符串模板，需 `new Function`。
@@ -48,7 +51,54 @@ function isAppUrl(url) {
 }
 
 /**
- * 应用 session 级策略：权限默认拒绝 + 为桌面壳响应追加 CSP。
+ * @param {string} url 待判定 URL。
+ * @returns {boolean} 是否为 http loopback 地址（127.0.0.1 / localhost，端口不限）。
+ */
+function isLoopbackHttpUrl(url) {
+    try {
+        const parsed = new URL(url);
+        return parsed.protocol === 'http:' && LOOPBACK_HOSTS.has(parsed.hostname);
+    } catch {
+        return false;
+    }
+}
+
+/**
+ * 请求发起页 URL：优先读发起 webContents，其次 frame 与 referrer。
+ * 只用于本机网关 CORS 判定，不参与导航放行。
+ * @param {Object} details Electron webRequest 详情。
+ * @returns {string} 发起页 URL；无法取得时为空串。
+ */
+function requestInitiatorUrl(details) {
+    const candidates = [
+        details?.webContents?.getURL?.(),
+        details?.frame?.url,
+        details?.referrer,
+        details?.initiator,
+    ];
+    return candidates.find((value) => typeof value === 'string' && value) || '';
+}
+
+/**
+ * 大小写无关地覆盖响应头，避免网关自带 `*` 与本侧固定 origin 形成重复值。
+ * @param {Object} headers 响应头表。
+ * @param {string} name 头名。
+ * @param {string[]} value 头值。
+ * @returns {void}
+ */
+function setResponseHeader(headers, name, value) {
+    const lowered = name.toLowerCase();
+    for (const key of Object.keys(headers)) {
+        if (key.toLowerCase() === lowered) delete headers[key];
+    }
+    headers[name] = value;
+}
+
+/**
+ * 应用 session 级策略：权限默认拒绝 + 为桌面壳响应追加 CSP，
+ * 并为桌面壳发起、指向本机 loopback 网关的响应补 CORS 头。
+ * 预检 OPTIONS 在网关返回非 2xx 时由本侧改写为 200（实测 3425 网关对 OPTIONS 回 404），
+ * 否则 Chromium 会在预检阶段拒绝请求；只改状态行与 CORS 头，不改响应体。
  * @param {Object} session Electron session（通常是 `session.defaultSession`）。
  * @returns {void}
  */
@@ -57,10 +107,21 @@ function applySessionSecurityPolicy(session) {
     session.setPermissionCheckHandler(() => false);
     session.webRequest.onHeadersReceived((details, callback) => {
         const responseHeaders = { ...details.responseHeaders };
+        const response = { responseHeaders };
         if (isAppUrl(details.url)) {
-            responseHeaders['Content-Security-Policy'] = [CONTENT_SECURITY_POLICY];
+            setResponseHeader(responseHeaders, 'Content-Security-Policy', [CONTENT_SECURITY_POLICY]);
+        } else if (isLoopbackHttpUrl(details.url) && isAppUrl(requestInitiatorUrl(details))) {
+            setResponseHeader(responseHeaders, 'Access-Control-Allow-Origin', [APP_ORIGIN]);
+            setResponseHeader(responseHeaders, 'Vary', ['Origin']);
+            if (String(details.method || '').toUpperCase() === 'OPTIONS') {
+                setResponseHeader(responseHeaders, 'Access-Control-Allow-Methods', ['GET, POST, OPTIONS']);
+                setResponseHeader(responseHeaders, 'Access-Control-Allow-Headers', ['Content-Type, Authorization']);
+                setResponseHeader(responseHeaders, 'Access-Control-Max-Age', ['600']);
+                const statusCode = Number(details.statusCode);
+                if (!(statusCode >= 200 && statusCode < 300)) response.statusLine = 'HTTP/1.1 200 OK';
+            }
         }
-        callback({ responseHeaders });
+        callback(response);
     });
 }
 
@@ -85,6 +146,8 @@ function attachWebContentsGuards(contents) {
 module.exports = {
     CONTENT_SECURITY_POLICY,
     isAppUrl,
+    isLoopbackHttpUrl,
+    requestInitiatorUrl,
     applySessionSecurityPolicy,
     attachWebContentsGuards,
 };

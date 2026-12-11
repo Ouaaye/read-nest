@@ -2,7 +2,7 @@
  * @module desktop/main/vault/vault-store
  * @description 金库会话与桌面存储适配器：绑定、启动核验、序列化命令提交、固定 revision 读取与只读故障态。
  *
- * 输入：`createVaultStore({ fs, now, sleep, vaultFs, committer })`；`bind()` 接收候选目录与应用资料目录。
+ * 输入：`createVaultStore({ fs, now, sleep, vaultFs, committer, inspectCandidate })`；`bind()` 接收候选目录与应用资料目录。
  * 输出：状态摘要、已固定 revision 的清单/记录/日志/副本字节，以及命令提交结果。
  * 副作用：加锁、读指针与清单、写暂存与不可变对象、原子替换指针、释放锁。
  * 边界：Main 是唯一写者，写命令经串行队列；每次提交前重读磁盘指针，外部改动即停写（不做热合并）；
@@ -14,15 +14,18 @@
 'use strict';
 
 const nodeFs = require('node:fs');
+const path = require('node:path');
 const { randomBytes } = require('node:crypto');
 
 const { VAULT_ERROR_CODES, createVaultError, isVaultError } = require('./vault-errors.cjs');
 const {
     VAULT_SCHEMA_VERSION,
+    VAULT_LAYOUT,
     resolveVaultPaths,
     manifestSegments,
     jsonObjectSegments,
     sourceObjectSegments,
+    assertSha256Hex,
     resolveInsideVault,
 } = require('./vault-paths.cjs');
 const { validatePointer, validateManifest } = require('./vault-schema.cjs');
@@ -37,6 +40,16 @@ const { acquireVaultLock } = require('./vault-lock.cjs');
 const MAX_READ_CHUNK_BYTES = 8 * 1024 * 1024;
 
 /**
+ * 封面对象相对路径段：内容寻址的独立对象类，只接受 64 位摘要，
+ * 不接受调用方路径或格式名，避免借封面读通道越出金库。
+ * @param {string} sha256 封面字节摘要。
+ * @returns {string[]} `objects/cover/<sha256>.jpg` 相对路径段。
+ */
+function coverObjectSegments(sha256) {
+    return [...VAULT_LAYOUT.OBJECTS_DIR.split(path.sep), 'cover', `${assertSha256Hex(sha256, 'coverSha256')}.jpg`];
+}
+
+/**
  * @returns {string} 新建金库实例标识；不是书籍主键，书与记录的身份仍由内容指纹与 recordId 决定。
  */
 function createVaultId() {
@@ -45,7 +58,7 @@ function createVaultId() {
 
 /**
  * 创建金库会话。
- * @param {{fs?: Object, now?: Function, sleep?: Function, vaultFs?: Object, committer?: Object, maxReplaceAttempts?: number, replaceDelayMs?: number}} [options] 依赖；测试可注入 `vaultFs` 与 `committer`。
+ * @param {{fs?: Object, now?: Function, sleep?: Function, vaultFs?: Object, committer?: Object, inspectCandidate?: Function, maxReplaceAttempts?: number, replaceDelayMs?: number}} [options] 依赖；测试可注入 `vaultFs`、`committer` 与卷准入判定。
  * @returns {Readonly<Object>} 金库适配器。
  */
 function createVaultStore({
@@ -54,6 +67,7 @@ function createVaultStore({
     sleep,
     vaultFs: injectedVaultFs,
     committer: injectedCommitter,
+    inspectCandidate = inspectVaultCandidate,
     maxReplaceAttempts,
     replaceDelayMs,
 } = {}) {
@@ -231,7 +245,7 @@ function createVaultStore({
         if (state !== 'unbound') {
             return { ok: false, code: VAULT_ERROR_CODES.INVALID_ARGUMENT, message: '金库已绑定。' };
         }
-        const guard = inspectVaultCandidate(candidate, { fs, appDataRoot, installRoots });
+        const guard = inspectCandidate(candidate, { fs, appDataRoot, installRoots });
         if (!guard.ok) return guard;
 
         const acquired = acquireVaultLock({ appDataRoot, vaultRoot: guard.root, fs, now });
@@ -318,7 +332,7 @@ function createVaultStore({
         if (fault) throw createVaultError(VAULT_ERROR_CODES.VAULT_FAULT, '金库处于只读故障态，拒绝写入。', { fault });
         if (halted) throw createVaultError(VAULT_ERROR_CODES.HALTED_WRITES, '金库已停写，等待重启核对。');
 
-        const { type, operationId, expectedRevision, payload = {}, preStagedSources = [] } = command;
+        const { type, operationId, expectedRevision, payload = {}, preStagedSources = [], preStagedCovers = [] } = command;
         if (typeof operationId !== 'string' || !operationId) {
             throw createVaultError(VAULT_ERROR_CODES.INVALID_ARGUMENT, '命令缺少操作 ID。');
         }
@@ -387,12 +401,20 @@ function createVaultStore({
             previousPointer: type === COMMAND_TYPES.INIT ? null : pointer,
             nextPointer,
             objects: applied.objects,
-            preStagedObjects: preStagedSources.map((source) => ({
-                stagedPath: source.stagedPath,
-                segments: sourceObjectSegments(source.sha256, source.format),
-                sha256: source.sha256,
-                bytes: source.bytes,
-            })),
+            preStagedObjects: [
+                ...preStagedSources.map((source) => ({
+                    stagedPath: source.stagedPath,
+                    segments: sourceObjectSegments(source.sha256, source.format),
+                    sha256: source.sha256,
+                    bytes: source.bytes,
+                })),
+                ...preStagedCovers.map((cover) => ({
+                    stagedPath: cover.stagedPath,
+                    segments: coverObjectSegments(cover.sha256),
+                    sha256: cover.sha256,
+                    bytes: cover.bytes,
+                })),
+            ],
             manifest: {
                 segments: manifestSegments(nextManifestSha256),
                 data: manifestData,
@@ -517,6 +539,42 @@ function createVaultStore({
     }
 
     /**
+     * 读取记录登记的封面对象；只按记录键与版本解析内部对象，不接受任意路径。
+     * @param {{recordId: string, versionId: string}} request 读取请求。
+     * @returns {{bytes: Buffer, totalBytes: number, sha256: string, mimeType: string}} 封面字节与摘要。
+     * @throws {Error} 记录/版本不符、未登记封面、对象缺失或摘要不符时抛稳定码错误。
+     */
+    function readCover({ recordId, versionId }) {
+        const record = readRecord(recordId);
+        if (record.versionId !== versionId) {
+            throw createVaultError(VAULT_ERROR_CODES.VERSION_MISMATCH, '封面读取绑定的版本与记录当前版本不一致。', {
+                recordId,
+                expected: record.versionId,
+                actual: versionId,
+            });
+        }
+        const cover = record.coverObject;
+        if (!cover || typeof cover !== 'object') {
+            throw createVaultError(VAULT_ERROR_CODES.SOURCE_OBJECT_MISSING, '该记录未登记封面对象。', { recordId });
+        }
+        const sha256 = assertSha256Hex(cover.sha256, 'coverObject.sha256');
+        const target = resolveInsideVault(root, coverObjectSegments(sha256));
+        if (!exists(target)) {
+            throw createVaultError(VAULT_ERROR_CODES.SOURCE_OBJECT_MISSING, '封面对象缺失。', { recordId, sha256 });
+        }
+        const bytes = fs.readFileSync(target);
+        if (bytes.length !== cover.bytes || sha256Hex(bytes) !== sha256) {
+            throw createVaultError(VAULT_ERROR_CODES.SOURCE_OBJECT_MISSING, '封面对象字节数或摘要不符。', {
+                recordId,
+                sha256,
+                expectedBytes: cover.bytes,
+                actualBytes: bytes.length,
+            });
+        }
+        return { bytes, totalBytes: bytes.length, sha256, mimeType: 'image/jpeg' };
+    }
+
+    /**
      * 释放锁并回到未绑定状态。
      * @returns {string} 锁释放结果。
      */
@@ -549,6 +607,7 @@ function createVaultStore({
         readRecord,
         readLogEntries,
         readSourceRange,
+        readCover,
         close,
     });
 }

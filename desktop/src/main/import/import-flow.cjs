@@ -122,12 +122,53 @@ function createImportFlow({ store, vaultFs, sourceRegistry, now = () => new Date
     }
 
     /**
+     * 只保留目录兜底所需的章节骨架，避免把正文 content 写进清单真源。
+     * @param {Array<Object>|undefined} chapters 解析期章节。
+     * @returns {Array<{title: string, href?: string}>} 轻量章节列表。
+     */
+    function compactChapters(chapters) {
+        if (!Array.isArray(chapters)) return [];
+        return chapters.map((chapter, index) => {
+            const title = typeof chapter?.title === 'string' && chapter.title.trim()
+                ? chapter.title.trim()
+                : `第 ${index + 1} 章`;
+            const entry = { title };
+            if (typeof chapter?.href === 'string' && chapter.href) entry.href = chapter.href;
+            return entry;
+        });
+    }
+
+    /**
+     * 把源文件同目录 `.ts/<源文件名>.jpg` 的封面复制进本操作暂存；缺失或读失败按无封面降级。
+     * @param {{source: Object, stagingDir: string}} options 源与本次暂存目录。
+     * @returns {{stagedPath: string, sha256: string, bytes: number}|null} 封面暂存结果。
+     */
+    function stageCover({ source, stagingDir }) {
+        try {
+            const sidecarPath = path.join(path.dirname(source.realPath), '.ts', `${source.fileName}.jpg`);
+            if (!vaultFs.pathExists(sidecarPath)) return null;
+            const digest = vaultFs.hashFile(sidecarPath);
+            if (!Number.isSafeInteger(digest.bytes) || digest.bytes < 1) return null;
+            const stagedPath = path.join(stagingDir, `cover-${digest.sha256}.jpg`);
+            const copied = vaultFs.copySourceToStaging({
+                sourcePath: sidecarPath,
+                stagedPath,
+                expectedSha256: digest.sha256,
+            });
+            return { stagedPath, sha256: copied.sha256, bytes: copied.bytes };
+        } catch (error) {
+            console.warn(`[import-flow] 封面 sidecar 不可用，按无封面导入：${source.fileName} ${error?.code || error?.message || error}`);
+            return null;
+        }
+    }
+
+    /**
      * 构造活动记录。
-     * @param {{bookId: string, recordId: string, title: string, author: string, format: string, conflictSlot: string, sourceSha256: string, sourceBytes: number, status: string, createdAt: string}} options 记录要素。
+     * @param {{bookId: string, recordId: string, title: string, author: string, format: string, conflictSlot: string, sourceSha256: string, sourceBytes: number, status: string, createdAt: string, chapters?: Array<Object>, coverObject?: {sha256: string, bytes: number}}} options 记录要素。
      * @returns {Object} 记录对象。
      */
     function buildRecord(options) {
-        return {
+        const record = {
             recordId: options.recordId,
             bookId: options.bookId,
             title: options.title,
@@ -142,6 +183,10 @@ function createImportFlow({ store, vaultFs, sourceRegistry, now = () => new Date
             createdAt: options.createdAt,
             updatedAt: now(),
         };
+        const chapters = compactChapters(options.chapters);
+        if (chapters.length) record.chapters = chapters;
+        if (options.coverObject) record.coverObject = options.coverObject;
+        return record;
     }
 
     /**
@@ -272,6 +317,7 @@ function createImportFlow({ store, vaultFs, sourceRegistry, now = () => new Date
 
         const operationId = createOperationId();
         const staged = await stageSource({ operationId, source, format, expectedSha256: newSourceSha256 });
+        const cover = stageCover({ source, stagingDir: staged.stagingDir });
         const record = buildRecord({
             bookId,
             recordId: createRecordId({ bookId, format, initialSourceSha256: newSourceSha256 }),
@@ -283,6 +329,8 @@ function createImportFlow({ store, vaultFs, sourceRegistry, now = () => new Date
             sourceBytes: staged.bytes,
             status: statusForIntent(intent),
             createdAt: now(),
+            chapters: parse.chapters,
+            coverObject: cover ? { sha256: cover.sha256, bytes: cover.bytes } : undefined,
         });
         const committed = await store.runCommand({
             type: COMMAND_TYPES.IMPORT_RECORD,
@@ -290,6 +338,7 @@ function createImportFlow({ store, vaultFs, sourceRegistry, now = () => new Date
             expectedRevision: store.currentRevision(),
             payload: { record },
             preStagedSources: [{ stagedPath: staged.stagedPath, sha256: staged.sha256, bytes: staged.bytes, format }],
+            preStagedCovers: cover ? [{ stagedPath: cover.stagedPath, sha256: cover.sha256, bytes: cover.bytes }] : [],
             stagingDir: staged.stagingDir,
         }).catch((error) => {
             // 提交未成立时旧指针未动；本次暂存归本次操作所有，清掉不留垃圾（结果未知时保留，等重启核对）。
@@ -367,6 +416,7 @@ function createImportFlow({ store, vaultFs, sourceRegistry, now = () => new Date
         const title = typeof parse.title === 'string' && parse.title.trim() ? parse.title.trim() : stripExtension(source.fileName);
         const operationId = createOperationId();
         const staged = await stageSource({ operationId, source, format, expectedSha256: confirmation.newSourceSha256 });
+        const cover = stageCover({ source, stagingDir: staged.stagingDir });
         const archivedLogs = store.readLogEntries({
             recordId: target.recordId,
             versionId: target.versionId,
@@ -382,6 +432,8 @@ function createImportFlow({ store, vaultFs, sourceRegistry, now = () => new Date
             sourceBytes: staged.bytes,
             status: statusForIntent(confirmation.intent),
             createdAt: target.createdAt,
+            chapters: parse.chapters,
+            coverObject: cover ? { sha256: cover.sha256, bytes: cover.bytes } : undefined,
         });
 
         const committed = await store.runCommand({
@@ -395,6 +447,7 @@ function createImportFlow({ store, vaultFs, sourceRegistry, now = () => new Date
                 archivedLogs,
             },
             preStagedSources: [{ stagedPath: staged.stagedPath, sha256: staged.sha256, bytes: staged.bytes, format }],
+            preStagedCovers: cover ? [{ stagedPath: cover.stagedPath, sha256: cover.sha256, bytes: cover.bytes }] : [],
             stagingDir: staged.stagingDir,
         }).catch((error) => {
             if (error?.notCommitted) vaultFs.removeQuietly(staged.stagingDir);

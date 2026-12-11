@@ -66,6 +66,28 @@ function countNotes(book) {
     : 0;
 }
 
+/**
+ * 开书目录数据：优先引擎目录；引擎目录为空（如 0-navPoint EPUB）时回退解析期
+ * book.toc / chapters。chapters 在导入时已随记录投影，桌面金库路径与网页线同源。
+ *
+ * @param {Object} book 阅读条目。
+ * @param {Array<Object>|null|undefined} engineToc 引擎返回的目录。
+ * @param {Function} [flatten] 目录展平函数；缺省按数组原样返回。
+ * @param {{allowFallback?: boolean}} [options] 是否允许非引擎目录兜底；网页线保持关闭。
+ * @returns {Array<Object>} 可直接交给目录面板的展平目录。
+ */
+export function resolveOpenToc(book, engineToc, flatten = toc => (Array.isArray(toc) ? toc : []), { allowFallback = true } = {}) {
+  const fromEngine = flatten(engineToc) || [];
+  if (fromEngine.length || !allowFallback) return fromEngine;
+  const fromBook = flatten(book?.toc) || [];
+  if (fromBook.length) return fromBook;
+  if (!Array.isArray(book?.chapters) || !book.chapters.length) return [];
+  return flatten(book.chapters.map((chapter, index) => ({
+    label: chapter?.title || `第 ${index + 1} 章`,
+    href: chapter?.href || String(index),
+  }))) || [];
+}
+
 /** 章节总数：优先使用渲染 section 数，再回退到解析期章节列表。 */
 function toSafeIndex(value) {
   if (value === null || value === undefined || value === '') return null;
@@ -471,8 +493,9 @@ export function createReaderActions(options = {}) {
         chapterIndex: Number.isInteger(jump.chapter) ? jump.chapter : undefined,
       });
       setAdapter(result.adapter, result.route);
-      state.toc = flattenToc(result.meta?.toc);
-      rebuildTocFollowIndex(book, result.meta);
+      state.toc = resolveOpenToc(book, result.meta?.toc, flattenToc, {
+        allowFallback: Boolean(globalThis.readnestDesktop),
+      });      rebuildTocFollowIndex(book, result.meta);
       applyReaderTheme();
       refreshHighlights();
 
