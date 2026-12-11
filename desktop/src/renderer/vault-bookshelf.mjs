@@ -29,6 +29,58 @@ export async function loadVaultBooks(vault = globalThis.readnestDesktop.vault) {
     };
 }
 
+/**
+ * 按已入库记录读取原书字节并重建内存 File。
+ * 书架投影不含字节数，先用 1 字节探针取得总长与格式，再按分段上限续读。
+ * @param {Object} vault 桌面金库桥。
+ * @param {{recordId: string, versionId: string}} selector 记录键与版本 ID。
+ * @param {string} stem 文件名主干（不含扩展名）。
+ * @returns {Promise<File>} 与金库阅读副本字节一致的文件对象。
+ */
+async function readRecordSource(vault, selector, stem) {
+    const chunks = [];
+    let offset = 0;
+    let totalBytes = null;
+    let format = '';
+    while (totalBytes === null || offset < totalBytes) {
+        const length = totalBytes === null ? 1 : Math.min(READ_CHUNK_BYTES, totalBytes - offset);
+        const part = unwrap(await vault.readSource({ ...selector, offset, length }));
+        const bytes = Uint8Array.from(atob(part.base64), (character) => character.charCodeAt(0));
+        if (part.offset !== offset || part.length !== bytes.length || bytes.length !== length) {
+            throw new Error('桌面书源分段不完整，请重新导入该书。');
+        }
+        if (totalBytes === null) {
+            totalBytes = part.totalBytes;
+            format = part.format;
+            if (!Number.isSafeInteger(totalBytes) || totalBytes < 1) throw new Error('桌面书源大小无效。');
+            if (typeof format !== 'string' || !format) throw new Error('桌面书源格式无效。');
+        } else if (part.totalBytes !== totalBytes) {
+            throw new Error('桌面书源在读取期间发生变化，请重新导入该书。');
+        }
+        chunks.push(bytes);
+        offset += bytes.length;
+    }
+    return new File(chunks, `${stem}.${format}`);
+}
+
+/**
+ * 给书架条目补齐打开链所需的内存文件；已带 file 的条目原样返回。
+ * @param {Object} [vault] 桌面金库桥。
+ * @param {Object} book 书架投影条目。
+ * @returns {Promise<Object>} 可交给阅读引擎的条目。
+ */
+export async function hydrateVaultBook(vault = globalThis.readnestDesktop.vault, book) {
+    if (book?.file) return book;
+    const { recordId, versionId, title } = book || {};
+    if (typeof recordId !== 'string' || !recordId || typeof versionId !== 'string' || !versionId) {
+        throw new Error('桌面书架条目缺少记录键或版本 ID，无法打开。');
+    }
+    const file = await readRecordSource(vault, { recordId, versionId }, title || recordId);
+    book.file = file;
+    book.fileName = file.name;
+    return book;
+}
+
 async function readFile(vault, selector, fileName, byteCount) {
     if (!Number.isSafeInteger(byteCount) || byteCount <= 0) throw new Error('桌面书源大小无效。');
     const chunks = [];
@@ -48,11 +100,25 @@ async function readFile(vault, selector, fileName, byteCount) {
 }
 
 /**
+ * 桌面金库是否处于已绑定可用态；桥未暴露 status 时不做前置判定。
+ * 绑定态判定与设置页 `applyDesktopVaultStatus` 同一口径。
+ * @param {Object} vault 桌面金库桥。
+ * @returns {Promise<void>} 未绑定时抛出带绑定指引的错误。
+ */
+async function assertVaultBound(vault) {
+    if (typeof vault?.status !== 'function') return;
+    const status = unwrap(await vault.status());
+    const bound = status?.bound === true || status?.state === 'ready' || status?.state === 'uninitialized';
+    if (!bound) throw new Error('请先在「设置 → 本地工作区」绑定本地金库目录，再导入书籍。');
+}
+
+/**
  * 从原生选择器读取待导入书源，解析并提交，完成后用金库快照核对回执。
  * @param {{vault: Object, parseBookFile: Function, deepToRaw: Function, confirm: Function}} options 桥、解析与确认依赖。
  * @returns {Promise<Object|null>} 已核对的回执和书架，取消返回 null。
  */
 export async function importVaultBook({ vault, parseBookFile, deepToRaw, confirm }) {
+    await assertVaultBound(vault);
     const selection = unwrap(await vault.selectSource());
     if (selection.canceled) return null;
     const { sourceToken, displayName, bytes } = unwrap(selection);

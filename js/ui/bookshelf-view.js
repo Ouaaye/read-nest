@@ -23,6 +23,8 @@ const num = (value) => (Number.isFinite(Number(value)) ? Number(value) : 0);
 const text = (value) => String(value ?? '');
 const lower = (value) => text(value).toLowerCase();
 const alive = (book) => Boolean(book) && book.isDeleted !== true;
+/** 本地可读：网页条目带内存 file；桌面金库投影条目带记录键，原书字节在打开时按记录取回。 */
+const hasReadableSource = (book) => Boolean(book?.file || book?.recordId);
 const BOOK_ADDED_DAY_MS = 86400000;
 const pad2 = (value) => String(value).padStart(2, '0');
 
@@ -310,7 +312,7 @@ export function createBookshelfMetrics(state, deps = {}) {
       .sort((a, b) => b.minutes - a.minutes);
   });
 
-  const localBooksCount = computed(() => liveBooks.value.filter((b) => !b.isPlaceholder && b.file).length);
+  const localBooksCount = computed(() => liveBooks.value.filter((b) => !b.isPlaceholder && hasReadableSource(b)).length);
   const readingBooksCount = computed(() => liveBooks.value.filter((b) => !b.isPlaceholder && b.readingStatus === 'reading').length);
   const placeholderCount = computed(() => liveBooks.value.filter((b) => b.isPlaceholder).length);
   const finishedCount = computed(() => liveBooks.value.filter((b) => !b.isPlaceholder && b.readingStatus === 'finished').length);
@@ -326,7 +328,7 @@ export function createBookshelfMetrics(state, deps = {}) {
       hours: (minutes / 60).toFixed(1),
       notes: liveBooks.value.reduce((sum, book) => sum + liveNotes(book).filter(note => within(note.createdAt)).length, 0),
       finished: liveBooks.value.filter(book => !book.isPlaceholder && book.readingStatus === 'finished' && within(book.finishedAt)).length,
-      books: liveBooks.value.filter(book => !book.isPlaceholder && book.file && within(book.importedAt || book.createdAt)).length,
+      books: liveBooks.value.filter(book => !book.isPlaceholder && hasReadableSource(book) && within(book.importedAt || book.createdAt)).length,
     };
   });
 

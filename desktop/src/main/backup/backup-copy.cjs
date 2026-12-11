@@ -22,12 +22,13 @@ const { CHUNK_BYTES } = require('../vault/vault-fs.cjs');
  * @param {Object} fs 文件系统门面。
  * @param {number} handle 写句柄。
  * @param {Buffer} buffer 待写字节。
+ * @param {number} position 本缓冲区在文件中的起始位置；调用方必须显式给出，分块写入时按累计字节数传入。
  * @returns {void}
  */
-function writeAll(fs, handle, buffer) {
+function writeAll(fs, handle, buffer, position) {
     let offset = 0;
     while (offset < buffer.length) {
-        offset += fs.writeSync(handle, buffer, offset, buffer.length - offset, offset);
+        offset += fs.writeSync(handle, buffer, offset, buffer.length - offset, position + offset);
     }
 }
 
@@ -56,7 +57,7 @@ function copyFileVerified({
         for (;;) {
             const read = fs.readSync(sourceHandle, buffer, 0, CHUNK_BYTES, null);
             if (read === 0) break;
-            writeAll(fs, targetHandle, buffer.subarray(0, read));
+            writeAll(fs, targetHandle, buffer.subarray(0, read), total);
             hash.update(buffer.subarray(0, read));
             total += read;
         }

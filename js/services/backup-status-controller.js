@@ -133,9 +133,16 @@ export function createBackupStatusController(options = {}) {
         refreshViewModel();
     }
 
-    /** 读取绑定句柄；任何异常按未绑定降级，不向调用方抛出。 */
+    /** 读取绑定句柄；任何异常按未绑定降级，不向调用方抛出。桌面桥存在时改读主进程金库状态，与设置页同源。 */
     async function readHandle() {
         try {
+            const desktopVault = globalThis.readnestDesktop?.vault;
+            if (typeof desktopVault?.status === 'function') {
+                const envelope = await desktopVault.status();
+                const status = envelope?.ok === true ? envelope.value : envelope;
+                const bound = status?.bound === true || status?.state === 'ready' || status?.state === 'uninitialized';
+                return bound ? status : null;
+            }
             if (typeof adapter?.getStoredHandle !== 'function') return null;
             const handle = await adapter.getStoredHandle();
             return handle || null;

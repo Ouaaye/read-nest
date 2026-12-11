@@ -100,6 +100,20 @@ function resolveChapterTotal(book, fallbackToc = []) {
 }
 
 /**
+ * 桌面金库投影条目不带内存 file；桥存在时按记录键与版本 ID 取回原书字节。
+ * 非桌面环境返回 null，由调用方沿用占位提示；读取失败照实抛出，不伪装成占位。
+ *
+ * @param {Object} book 书架条目。
+ * @returns {Promise<Object|null>} 补齐 file 的条目。
+ */
+async function hydrateDesktopBook(book) {
+  const vault = globalThis.readnestDesktop?.vault;
+  if (!vault || typeof vault.readSource !== 'function') return null;
+  const { hydrateVaultBook } = await import('/vault-bookshelf.mjs');
+  return hydrateVaultBook(vault, book);
+}
+
+/**
  * Create reader actions with an explicit dependency boundary.
  *
  * @param {Object} options
@@ -430,8 +444,12 @@ export function createReaderActions(options = {}) {
   async function openBook(book, jump = {}) {
     if (state.loadingReader) return false;
     if (!book?.file) {
-      showToast('该书为同步占位，请导入同一文件以激活（指纹一致即可自动关联）');
-      return false;
+      const hydrated = await hydrateDesktopBook(book);
+      if (!hydrated) {
+        showToast('该书为同步占位，请导入同一文件以激活（指纹一致即可自动关联）');
+        return false;
+      }
+      book = hydrated;
     }
     onBeforeOpen(book);
     if (state.view === 'reader') await closeReader();

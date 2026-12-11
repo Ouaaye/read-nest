@@ -68,12 +68,13 @@ function hashFileSync(fs, filePath) {
  * @param {Object} fs 文件系统门面。
  * @param {number} handle 已打开的写句柄。
  * @param {Buffer} buffer 待写字节。
+ * @param {number} position 本缓冲区在文件中的起始位置；调用方必须显式给出，分块写入时按累计字节数传入。
  * @returns {void}
  */
-function writeAll(fs, handle, buffer) {
+function writeAll(fs, handle, buffer, position) {
     let offset = 0;
     while (offset < buffer.length) {
-        offset += fs.writeSync(handle, buffer, offset, buffer.length - offset, offset);
+        offset += fs.writeSync(handle, buffer, offset, buffer.length - offset, position + offset);
     }
 }
 
@@ -142,7 +143,7 @@ function createVaultFs({
         let handle;
         try {
             handle = fs.openSync(stagedPath, 'wx');
-            writeAll(fs, handle, data);
+            writeAll(fs, handle, data, 0);
             fs.fsyncSync(handle);
         } catch (error) {
             throw wrapFsError(error, VAULT_ERROR_CODES.STAGING_FAILED, 'staging-write', { name });
@@ -181,7 +182,7 @@ function createVaultFs({
             for (;;) {
                 const read = fs.readSync(sourceHandle, buffer, 0, CHUNK_BYTES, null);
                 if (read === 0) break;
-                writeAll(fs, stagedHandle, buffer.subarray(0, read));
+                writeAll(fs, stagedHandle, buffer.subarray(0, read), total);
                 hash.update(buffer.subarray(0, read));
                 total += read;
             }
@@ -255,11 +256,15 @@ function createVaultFs({
         await renameWithRetry(stagedPath, target, 'object-publish', code);
         const actual = hashFileSync(fs, target);
         if (actual.sha256 !== expectedSha256 || actual.bytes !== expectedBytes) {
+            // 目标由本次发布刚落位（探测阶段确认此前不存在），校验不符即移除，
+            // 不让坏对象滞留在 objects/ 下被后续引用或误当已发布副本。
+            const residue = removeQuietly(target);
             throw createVaultError(VAULT_ERROR_CODES.WRITE_VERIFY_FAILED, '已发布对象的大小或摘要不符。', {
                 stage: 'object-verify',
                 target,
                 expectedSha256,
                 actualSha256: actual.sha256,
+                residue,
             });
         }
         return { published: true };
@@ -276,7 +281,7 @@ function createVaultFs({
         let handle;
         try {
             handle = fs.openSync(tempPath, 'wx');
-            writeAll(fs, handle, data);
+            writeAll(fs, handle, data, 0);
             fs.fsyncSync(handle);
         } catch (error) {
             throw wrapFsError(error, code, 'replace-temp-write', { target });

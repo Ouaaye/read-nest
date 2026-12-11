@@ -1649,6 +1649,21 @@ export function createSettingsActions(options) {
   }
 
   /**
+   * 返回桌面预加载桥的备份面；只在五个方法齐全时启用，网页线返回 null。
+   * @returns {Object|null} 桌面备份桥。
+   */
+  function resolveDesktopBackupBridge() {
+    const backup = globalThis.readnestDesktop?.backup;
+    const complete = backup
+      && typeof backup.chooseDestination === 'function'
+      && typeof backup.create === 'function'
+      && typeof backup.choosePackage === 'function'
+      && typeof backup.previewRestore === 'function'
+      && typeof backup.restore === 'function';
+    return complete ? backup : null;
+  }
+
+  /**
    * 解包 Main 侧 `{ok,value}` 信封；兼容桥直接返回 CHOOSE 载荷的测试夹具。
    * @param {unknown} result IPC 返回值。
    * @returns {{ok: boolean, value?: any, code?: string, message?: string}} 解包结果。
@@ -1854,6 +1869,33 @@ export function createSettingsActions(options) {
   });
 
   const backupWorkspaceNow = safe(async () => {
+    const desktopBackup = resolveDesktopBackupBridge();
+    if (desktopBackup) {
+      state.settings.vaultBusy = 'backup';
+      try {
+        const chosen = unwrapDesktopVaultEnvelope(await desktopBackup.chooseDestination());
+        if (!chosen.ok) {
+          showToast(`备份目的地不可用：${chosen.code}｜${chosen.message}`, 5200);
+          return;
+        }
+        if (chosen.value?.canceled) {
+          showToast('已取消备份');
+          return;
+        }
+        const created = unwrapDesktopVaultEnvelope(await desktopBackup.create({
+          destinationToken: chosen.value?.destinationToken,
+        }));
+        if (!created.ok) {
+          showToast(`备份未完成：${created.code}｜${created.message}`, 6000);
+          return;
+        }
+        const value = created.value || {};
+        showToast(`备份完成：${value.packageName || '备份包'}（revision ${value.sourceRevision ?? '未知'}，${value.files ?? 0} 个文件）`);
+      } finally {
+        state.settings.vaultBusy = '';
+      }
+      return;
+    }
     if (!vaultAdapter || typeof vaultAdapter.saveShelfIndex !== 'function') {
       throw new Error('本地工作区适配器未就绪');
     }
@@ -1948,6 +1990,54 @@ export function createSettingsActions(options) {
   });
 
   const restoreWorkspaceData = safe(async () => {
+    const desktopBackup = resolveDesktopBackupBridge();
+    if (desktopBackup) {
+      const desktopVault = resolveDesktopVaultBridge();
+      state.settings.vaultBusy = 'restore';
+      try {
+        const chosen = unwrapDesktopVaultEnvelope(await desktopBackup.choosePackage());
+        if (!chosen.ok) {
+          showToast(`备份包不可用：${chosen.code}｜${chosen.message}`, 5200);
+          return;
+        }
+        if (chosen.value?.canceled) {
+          showToast('已取消恢复');
+          return;
+        }
+        const overwrite = globalThis.confirm('恢复方式：点「确定」＝全量覆盖（以备份快照为准，当前书籍、笔记与设置会被替换）；点「取消」＝保留现有、只补缺失。') === true;
+        const mode = overwrite ? 'overwrite' : 'merge-missing';
+        const preview = unwrapDesktopVaultEnvelope(await desktopBackup.previewRestore({
+          mode,
+          packageToken: chosen.value?.packageToken,
+        }));
+        if (!preview.ok) {
+          showToast(`恢复预览失败：${preview.code}｜${preview.message}`, 6000);
+          return;
+        }
+        const plan = preview.value || {};
+        const summary = `备份包「${plan.packageName || '未知'}」：新增 ${plan.willAdd ?? 0} 本、覆盖 ${plan.willReplace ?? 0} 本、保留 ${plan.willKeep ?? 0} 本。`;
+        if (globalThis.confirm(`${summary}\n${plan.notes || ''}\n确认执行恢复？`) !== true) {
+          showToast('已取消恢复');
+          return;
+        }
+        const restored = unwrapDesktopVaultEnvelope(await desktopBackup.restore({
+          planId: plan.planId,
+          expectedRevision: plan.vaultRevision,
+        }));
+        if (!restored.ok) {
+          showToast(`恢复未完成：${restored.code}｜${restored.message}`, 6000);
+          return;
+        }
+        if (desktopVault) {
+          await refreshDesktopVaultStatus(desktopVault);
+          if (setBooks) setBooks((await (await import('/vault-bookshelf.mjs')).loadVaultBooks(desktopVault)).books);
+        }
+        showToast(`恢复完成（revision ${restored.value?.revision ?? '未知'}）`);
+      } finally {
+        state.settings.vaultBusy = '';
+      }
+      return;
+    }
     if (!vaultAdapter || typeof vaultAdapter.restoreFromVault !== 'function') {
       throw new Error('本地工作区适配器未就绪');
     }
