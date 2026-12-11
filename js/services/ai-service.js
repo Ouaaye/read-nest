@@ -203,7 +203,7 @@ function resolveSkill(skill) {
  * @param {Object} options 上下文参数。
  * @param {string} [options.quote] 当前划词引文。
  * @param {string} [options.bookTitle] 当前书名。
- * @param {string|{id?: string, name?: string, prompt: string}} options.skill 当前 Skill。
+ * @param {string|{id?: string, name?: string, prompt: string}|null} [options.skill] 当前 Skill；空值表示普通对话。
  * @param {Array<Object>} [options.chatHistory] 历史消息。
  * @param {string} [options.userPrompt] 当前问题。
  * @returns {ChatMessage[]} 标准消息数组。
@@ -222,7 +222,8 @@ export function buildAiContextMessages({
         throw new TypeError('引文和问题不能同时为空');
     }
 
-    const resolvedSkill = resolveSkill(skill);
+    const hasSkill = skill !== undefined && skill !== null && skill !== '';
+    const resolvedSkill = hasSkill ? resolveSkill(skill) : null;
     const history = (Array.isArray(chatHistory) ? chatHistory : [])
         .filter(message =>
             message
@@ -236,8 +237,8 @@ export function buildAiContextMessages({
 
     const systemContent = [
         '你是一位严谨的学术阅读伙伴，默认用简体中文回答。',
-        `当前伴读技能：${resolvedSkill.name || '自定义技能'}`,
-        resolvedSkill.prompt,
+        resolvedSkill ? `当前伴读技能：${resolvedSkill.name || '自定义技能'}` : '',
+        resolvedSkill ? resolvedSkill.prompt : '',
         title ? `当前书籍：《${title}》` : '',
         '不得编造引用、出处或学术事实；不确定时明确说明。',
         normalizedQuote

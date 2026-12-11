@@ -169,3 +169,39 @@ export async function importVaultBook({ vault, parseBookFile, deepToRaw, confirm
     }
     return { ...shelf, book, result: receipt.result };
 }
+
+/** 生成符合 Main 校验的 `op_` 操作 ID；只用于单次命令，不承担业务主键语义。 */
+function createVaultOperationId(prefix) {
+    return `op_${prefix}_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 10)}`;
+}
+
+/**
+ * 从金库活动记录移除一本书：命令走乐观锁与原子发布，记录连同笔记/进度归档。
+ * @param {Object} vault 桌面金库桥。
+ * @param {{recordId: string, versionId: string}} selector 记录键与当前版本 ID。
+ * @returns {Promise<Object>} 已提交的命令结果。
+ */
+export async function removeVaultBook(vault = globalThis.readnestDesktop.vault, selector = {}) {
+    const receipt = unwrap(await vault.removeBook({
+        recordId: selector.recordId,
+        expectedVersionId: selector.versionId,
+        operationId: createVaultOperationId('remove'),
+    }));
+    return receipt;
+}
+
+/**
+ * 用重新解析出的目录补写旧记录的 chapters；版本与源摘要不变，旧快照进归档。
+ * @param {Object} vault 桌面金库桥。
+ * @param {{recordId: string, versionId: string, chapters: Array<Object>}} request 记录、版本与章节。
+ * @returns {Promise<Object>} 已提交的命令结果。
+ */
+export async function rescanVaultChapters(vault = globalThis.readnestDesktop.vault, request = {}) {
+    const receipt = unwrap(await vault.rescanChapters({
+        recordId: request.recordId,
+        expectedVersionId: request.versionId,
+        chapters: request.chapters,
+        operationId: createVaultOperationId('rescan'),
+    }));
+    return receipt;
+}

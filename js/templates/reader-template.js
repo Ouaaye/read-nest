@@ -453,6 +453,11 @@ export const readerTemplate = /* html */ `\
                       </svg>
                     </button>
                     <span v-if="selectedSkillName" class="min-w-0 flex-1 truncate text-[10px]" style="color:var(--reader-text-sub)">{{ selectedSkillName }}</span>
+                    <button v-if="selectedSkillName" type="button"
+                            class="shrink-0 px-1 py-0.5 rounded text-[11px] leading-4 hover:opacity-70"
+                            style="color:var(--reader-text-sub)"
+                            title="取消技能，按普通对话发送" aria-label="取消技能"
+                            @click.stop="clearSelectedSkill()">✕</button>
                   </div>
                   <button type="button" class="ai-dock-action w-7 h-7 rounded-full shrink-0"
                           :class="isStreaming ? 'is-stop' : 'is-send'"

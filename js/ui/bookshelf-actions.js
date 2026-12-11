@@ -155,6 +155,9 @@ export function createBookshelfActions(context = {}) {
   if (!state || typeof state !== 'object') throw new TypeError('缺少书架响应式状态');
   const desktopImportEnabled = Boolean(globalThis.readnestDesktop);
   let desktopImportInFlight = false;
+  /** 桌面金库桥；移除与目录重扫只在桥暴露对应方法时启用，网页线保持原行为。 */
+  const getDesktopVault = () => globalThis.readnestDesktop?.vault || null;
+  const desktopRemoveEnabled = () => typeof getDesktopVault()?.removeBook === 'function';
 
   const getBooks = typeof context.getBooks === 'function' ? context.getBooks : () => [];
   const setBooks = typeof context.setBooks === 'function' ? context.setBooks : () => {};
@@ -1252,6 +1255,78 @@ export function createBookshelfActions(context = {}) {
   async function executeDeleteBooks(bookIds, options = {}) {
     const ids = uniqueIds(bookIds);
     if (!ids.length) return 0;
+
+    if (desktopRemoveEnabled()) {
+      const vault = getDesktopVault();
+      const bookById = new Map(getBooks().map((book) => [book.id, book]));
+      const vaultTargets = [];
+      const localIds = [];
+      for (const id of ids) {
+        const book = bookById.get(id);
+        if (book?.recordId && book?.versionId) vaultTargets.push(book);
+        else localIds.push(id);
+      }
+      const deletedIds = [];
+      const failures = [];
+      if (vaultTargets.length) {
+        context.beforeDeleteBooks?.(vaultTargets.map((book) => book.id));
+        const { removeVaultBook } = await import('/vault-bookshelf.mjs');
+        // 逐本提交：金库命令按当前 revision 串行，避免批量并发撞 revision 冲突。
+        for (const book of vaultTargets) {
+          try {
+            await removeVaultBook(vault, { recordId: book.recordId, versionId: book.versionId });
+            deletedIds.push(book.id);
+          } catch (error) {
+            console.error('[bookshelf-actions] 桌面金库移除失败', book.recordId, error);
+            failures.push({ book, error });
+          }
+        }
+      }
+      if (localIds.length) {
+        context.beforeDeleteBooks?.(localIds);
+        const settled = await Promise.allSettled(localIds.map((id) => (
+          db && typeof db.deleteBook === 'function'
+            ? db.deleteBook(id)
+            : Promise.reject(new Error('缺少本地删除驱动'))
+        )));
+        localIds.forEach((id, index) => {
+          const ok = settled[index].status === 'fulfilled' && settled[index].value !== false;
+          if (ok) deletedIds.push(id);
+          else failures.push({ book: bookById.get(id), error: settled[index].reason });
+        });
+      }
+      if (!deletedIds.length) {
+        toast(options.failureMessage || `移除失败：${failures[0]?.error?.message || '金库未确认删除'}`);
+        return 0;
+      }
+
+      let shelf = null;
+      if (vaultTargets.length) {
+        try {
+          shelf = await (await import('/vault-bookshelf.mjs')).loadVaultBooks(vault);
+        } catch (error) {
+          console.warn('[bookshelf-actions] 移除后书架刷新失败', error);
+        }
+      }
+      const deletedSet = new Set(deletedIds);
+      const selected = selectionOf(state);
+      for (const id of deletedIds) selected.delete(id);
+      removeFolderReferences(context, state, deletedIds, Date.now());
+      const nextBooks = shelf?.books || getBooks().filter((book) => !deletedSet.has(book.id));
+      setBooks(nextBooks);
+      if (!nextBooks.some(alive)) exitBatchMode();
+      try {
+        context.onBooksDeleted?.(deletedIds);
+      } catch (error) {
+        console.warn('[bookshelf-actions] 删除后的索引放行通知失败', error);
+      }
+      refreshBooks();
+      toast(failures.length
+        ? `已处理 ${deletedIds.length} 本，${failures.length} 本失败：${failures[0]?.error?.message || '金库拒绝'}`
+        : (options.successMessage || `已从书架移除 ${deletedIds.length} 本书，正文与笔记保留在归档中`));
+      return deletedIds.length;
+    }
+
     if (!db || typeof db.deleteBook !== 'function') {
       toast('缺少本地删除驱动');
       return 0;
@@ -1291,9 +1366,60 @@ export function createBookshelfActions(context = {}) {
 
   async function confirmDeleteSingleBook(book) {
     if (!book?.id) return false;
-    const confirmed = await ask(`移除《${book.title || book.id}》？本机保存的正文与笔记将被删除。`);
+    const confirmed = await ask(desktopRemoveEnabled() && book.recordId
+      ? `从书架移除《${book.title || book.id}》？正文、笔记与进度会保留在金库归档中。`
+      : `移除《${book.title || book.id}》？本机保存的正文与笔记将被删除。`);
     if (!confirmed) return false;
     return (await executeDeleteBooks([book.id])) > 0;
+  }
+
+  /** 旧记录（chapters 为空）才显示“重扫目录”；桌面桥必须提供窄写通道。 */
+  function canRescanVaultBook(book) {
+    return Boolean(book?.recordId && book?.versionId
+      && typeof getDesktopVault()?.rescanChapters === 'function'
+      && (!Array.isArray(book.chapters) || book.chapters.length === 0));
+  }
+
+  /**
+   * 用金库自存源字节重新解析目录并补写 chapters；不接受路径参数，失败如实回显。
+   * @param {Object} book 书架条目（含 recordId/versionId）。
+   * @returns {Promise<boolean>} 是否成功写入。
+   */
+  async function rescanVaultBook(book) {
+    if (!canRescanVaultBook(book)) return false;
+    if (typeof context.parseBookFile !== 'function') {
+      toast('解析器未注入，暂时无法重扫目录');
+      return false;
+    }
+    const confirmed = await ask(`重新解析《${book.title || book.id}》的原书以补全目录？不会改动正文与笔记。`);
+    if (!confirmed) return false;
+    try {
+      const { hydrateVaultBook, rescanVaultChapters, loadVaultBooks } = await import('/vault-bookshelf.mjs');
+      const vault = getDesktopVault();
+      const hydrated = await hydrateVaultBook(vault, { ...book });
+      const parsed = await context.parseBookFile(hydrated.file);
+      // 只把目录骨架送过 IPC；正文 content 留在渲染侧内存，不进金库清单。
+      const chapters = (Array.isArray(parsed?.chapters) ? parsed.chapters : [])
+        .map((chapter) => ({ title: chapter?.title, href: chapter?.href }));
+      if (!chapters.length) {
+        toast('该原书没有解析出章节目录，未写入金库');
+        return false;
+      }
+      await rescanVaultChapters(vault, {
+        recordId: book.recordId,
+        versionId: book.versionId,
+        chapters,
+      });
+      const shelf = await loadVaultBooks(vault);
+      setBooks(shelf.books);
+      refreshBooks();
+      toast(`已补全目录：${chapters.length} 章`);
+      return true;
+    } catch (error) {
+      console.error('[bookshelf-actions] 重扫目录失败', book.recordId, error);
+      toast(`重扫目录失败：${error?.message || error}`);
+      return false;
+    }
   }
 
   /**
@@ -1323,7 +1449,9 @@ export function createBookshelfActions(context = {}) {
       toast('请先选择图书');
       return 0;
     }
-    const confirmed = await ask(`删除选中的 ${plan.selectedIds.length} 本书？本地正文与笔记将被移除。`);
+    const confirmed = await ask(desktopRemoveEnabled()
+      ? `从书架移除选中的 ${plan.selectedIds.length} 本书？正文、笔记与进度会保留在金库归档中。`
+      : `删除选中的 ${plan.selectedIds.length} 本书？本地正文与笔记将被移除。`);
     if (!confirmed) return 0;
     return executeDeleteBooks(plan.selectedIds);
   }
@@ -1367,6 +1495,8 @@ export function createBookshelfActions(context = {}) {
     dropBookOnBook,
     dropBookOnFolder,
     confirmDeleteSingleBook,
+    canRescanVaultBook,
+    rescanVaultBook,
     removeWish,
     executeDeleteBooks,
     batchDeleteBooks,

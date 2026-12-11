@@ -419,13 +419,35 @@ export function createDictController(context = {}) {
   }
 
   /**
+   * 判断 Profile 是否具备完整可用的连接信息。
+   * @param {Object|null|undefined} profile 待检查的参与模型。
+   * @returns {boolean} Key、地址与模型名均非空时为 true。
+   */
+  function isUsableAIProfile(profile) {
+    return Boolean(profile
+      && String(profile.apiKey || '').trim()
+      && String(profile.baseUrl || '').trim()
+      && String(profile.model || '').trim());
+  }
+
+  /**
    * 解析当前激活的伴读模型，供 follow 通道与自定义引擎的运行时回退共用。
+   * 当前会话绑定的模型缺少 Key/地址/模型名时，按「默认模型 → 其余可用模型」回退，
+   * 避免历史会话把 follow 通道锁死在无 Key 的旧 Profile 上。
    * 配置不完整时返回稳定原因键，但不抛出，避免阻断自定义通道本身。
    *
    * @returns {{modelConfig: Object|null, modelId: string, reason: string, fallbackKey: string}}
    */
   function resolveFollowModelConfig() {
-    const profile = getActiveAIProfile();
+    const activeProfile = getActiveAIProfile();
+    const defaultProfile = getDefaultAIProfile();
+    const usableFallback = isUsableAIProfile(activeProfile)
+      ? null
+      : [defaultProfile, ...(Array.isArray(state.aiProfiles) ? state.aiProfiles : [])]
+        .find(profile => profile && profile !== activeProfile && isUsableAIProfile(profile));
+    const profile = isUsableAIProfile(activeProfile)
+      ? activeProfile
+      : (usableFallback || activeProfile || defaultProfile);
     if (!profile) {
       return {
         modelConfig: null,

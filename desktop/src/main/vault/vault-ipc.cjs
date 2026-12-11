@@ -36,6 +36,8 @@ const VAULT_CHANNELS = Object.freeze({
     SELECT_SOURCE: 'readnest:vault:select-source',
     IMPORT: 'readnest:vault:import',
     CONFIRM_OVERWRITE: 'readnest:vault:confirm-overwrite',
+    REMOVE_BOOK: 'readnest:vault:remove-book',
+    RESCAN_CHAPTERS: 'readnest:vault:rescan-chapters',
     OPEN_OUTCOME: 'readnest:vault:open-outcome',
     SAVE_PROGRESS: 'readnest:vault:save-progress',
     FLUSH_PROGRESS: 'readnest:vault:flush-progress',
@@ -116,6 +118,25 @@ function requireRecordId(value) {
 function requireVersionId(value) {
     if (typeof value !== 'string' || value.lastIndexOf(':') <= 0) throw asVaultError('版本 ID 形态非法。');
     return value;
+}
+
+/**
+ * 把渲染侧解析出的章节压成清单允许的轻量骨架；正文 content 不进入金库真源。
+ * @param {unknown} value 解析期章节数组。
+ * @returns {Array<{title: string, href?: string}>} 去正文的章节列表。
+ * @throws {Error} 空数组或异常大列表时抛 `invalid-argument`。
+ */
+function normalizeRescanChapters(value) {
+    if (!Array.isArray(value) || value.length === 0) throw asVaultError('重扫目录缺少章节。');
+    if (value.length > 20000) throw asVaultError('重扫目录的章节数量异常，拒绝写入。');
+    return value.map((chapter, index) => {
+        const title = typeof chapter?.title === 'string' && chapter.title.trim()
+            ? chapter.title.trim().slice(0, 500)
+            : `第 ${index + 1} 章`;
+        const entry = { title };
+        if (typeof chapter?.href === 'string' && chapter.href) entry.href = chapter.href.slice(0, 2000);
+        return entry;
+    });
 }
 
 /**
@@ -377,6 +398,55 @@ function registerVaultIpcHandlers({ ipcMain, getMainWindow, services }) {
             decision: payload.decision,
             expectedTargetVersionId: requireVersionId(payload.expectedTargetVersionId),
             expectedNewSourceSha256: assertSha256Hex(payload.expectedNewSourceSha256, 'expectedNewSourceSha256'),
+        });
+    });
+
+    handle(VAULT_CHANNELS.REMOVE_BOOK, (payload) => {
+        if (!isPlainPayload(payload)) throw asVaultError('移除图书载荷必须是对象。');
+        const recordId = requireRecordId(payload.recordId);
+        const expectedVersionId = requireVersionId(payload.expectedVersionId);
+        // 日志随记录一起进归档对象，笔记与进度保留在 record 快照里；源对象不物理删除。
+        return store.runCommand({
+            type: COMMAND_TYPES.REMOVE_BOOK,
+            operationId: requireOperationId(payload.operationId),
+            expectedRevision: store.currentRevision(),
+            payload: {
+                recordId,
+                expectedVersionId,
+                archivedLogs: store.readLogEntries({ recordId, versionId: expectedVersionId }),
+            },
+        });
+    });
+
+    handle(VAULT_CHANNELS.RESCAN_CHAPTERS, (payload) => {
+        if (!isPlainPayload(payload)) throw asVaultError('重扫目录载荷必须是对象。');
+        const recordId = requireRecordId(payload.recordId);
+        const expectedVersionId = requireVersionId(payload.expectedVersionId);
+        const chapters = normalizeRescanChapters(payload.chapters);
+        const record = store.readRecord(recordId);
+        if (record.versionId !== expectedVersionId) {
+            throw vaultError(VAULT_ERROR_CODES.VERSION_MISMATCH, '重扫目录绑定的版本与记录当前版本不一致。');
+        }
+        // 已有目录的记录不再重扫：既避免覆盖用户当前的目录，也避免重复归档同一版本。
+        if (Array.isArray(record.chapters) && record.chapters.length > 0) {
+            throw asVaultError('该记录已有目录，无需重扫。');
+        }
+        const nextRecord = {
+            ...record,
+            chapters,
+            updatedAt: new Date().toISOString(),
+        };
+        // 只换 chapters，源摘要与版本 ID 不变；走既有覆盖换版提交链，旧快照进 archive。
+        return store.runCommand({
+            type: COMMAND_TYPES.REPLACE_VERSION,
+            operationId: requireOperationId(payload.operationId),
+            expectedRevision: store.currentRevision(),
+            payload: {
+                recordId,
+                expectedVersionId,
+                newRecord: nextRecord,
+                archivedLogs: store.readLogEntries({ recordId, versionId: expectedVersionId }),
+            },
         });
     });
 

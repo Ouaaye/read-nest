@@ -25,6 +25,7 @@ const COMMAND_TYPES = Object.freeze({
     INIT: 'init',
     IMPORT_RECORD: 'importRecord',
     REPLACE_VERSION: 'replaceVersion',
+    REMOVE_BOOK: 'removeBook',
     SAVE_PROGRESS: 'saveProgress',
     APPEND_LOG: 'appendLog',
     WRITE_NOTE: 'writeNote',
@@ -256,6 +257,48 @@ function applyCommand(state, command, { now }) {
             recordId: nextRecord.recordId,
             versionId: nextRecord.versionId,
             archivedVersionId: target.versionId,
+            archive: { sha256: archiveObject.sha256, bytes: archiveObject.bytes },
+        };
+        return { manifest, objects, sources, result };
+    }
+
+    if (command.type === COMMAND_TYPES.REMOVE_BOOK) {
+        const target = requireRecord(manifest, payload.recordId);
+        assertVersion(target, payload.expectedVersionId);
+        // 归档对象沿用换版归档的不可变形态：完整书记录（含笔记与进度）留在 JSON 对象里，
+        // 源副本引用继续登记在 sources，物理对象不删除，日后可从 archive 手工找回。
+        const archiveObject = createJsonObject({
+            schemaVersion: VAULT_SCHEMA_VERSION,
+            kind: 'book-archive',
+            recordId: target.recordId,
+            versionId: target.versionId,
+            reason: ARCHIVE_REASON_VERSION_REPLACED,
+            archivedAt: createdAt,
+            removedAt: createdAt,
+            removal: 'user-removed',
+            record: clone(target),
+            logs: clone(payload.archivedLogs || []),
+        });
+        addSourceRef(manifest, {
+            sha256: target.source.sha256,
+            bytes: target.source.bytes,
+            format: target.source.format,
+        });
+        objects.push(archiveObject);
+        manifest.archives.push({
+            recordId: target.recordId,
+            versionId: target.versionId,
+            reason: ARCHIVE_REASON_VERSION_REPLACED,
+            archivedAt: createdAt,
+            removedAt: createdAt,
+            record: { sha256: archiveObject.sha256, bytes: archiveObject.bytes },
+        });
+        manifest.books = manifest.books.filter((book) => book.recordId !== target.recordId);
+        result = {
+            recordId: target.recordId,
+            versionId: target.versionId,
+            archivedVersionId: target.versionId,
+            removed: true,
             archive: { sha256: archiveObject.sha256, bytes: archiveObject.bytes },
         };
         return { manifest, objects, sources, result };

@@ -346,6 +346,7 @@ export const bookshelfTemplate = /* html */ `\
                 <button class="wr-shelf-menu-item block w-full text-left px-3 py-1.5" @click="menuAction(editBookInfo, e.book, $event)">✏️ 编辑书名作者</button>
                 <button class="wr-shelf-menu-item block w-full text-left px-3 py-1.5" @click="menuAction(editTags, e.book, $event)">🏷️ 编辑标签</button>
                 <button class="wr-shelf-menu-item block w-full text-left px-3 py-1.5" @click="menuAction(openNoteEditor, e.book, $event)">📝 修改笔记</button>
+                <button v-if="canRescanVaultBook(e.book)" class="wr-shelf-menu-item block w-full text-left px-3 py-1.5" @click="menuAction(rescanVaultBook, e.book, $event)">🧭 重扫目录</button>
                 <button class="wr-shelf-menu-item block w-full text-left px-3 py-1.5 text-red-500" @click="menuAction(confirmDeleteSingleBook, e.book, $event)">🗑️ 移除此书</button>
               </div>
             </div>

@@ -168,12 +168,11 @@ export function createAiChatController(context = {}) {
     if (!session || session.busy) return false;
     const query = stripLeadingSkillMention(session.input);
     const hasContext = Boolean(query || String(session.quote || '').trim());
-    return hasContext && (Array.isArray(state.aiSkills) && state.aiSkills.length > 0);
+    return hasContext;
   });
   const selectedSkillName = computed(() => {
     const selectedId = currentSession.value?.selectedSkillId;
     const skill = (state.aiSkills || []).find(item => item.id === selectedId)
-      || sortedSkills()[0]
       || null;
     return skill?.name || '';
   });
@@ -732,17 +731,25 @@ export function createAiChatController(context = {}) {
     persistSkills();
   }
 
-  /** 发送当前会话：优先使用已绑定技能，否则回退到频次最高的技能。 */
+  /** 发送当前会话：技能是可选项；未绑定技能时按普通对话发送。 */
   function sendAI() {
     const session = getActiveSession();
     if (!session || session.busy) return false;
-    const skills = sortedSkills();
-    const skill = skills.find(item => item.id === session.selectedSkillId) || skills[0] || null;
-    if (!skill) {
-      showToast('请先添加一个伴读技能');
-      return false;
-    }
+    const skill = (state.aiSkills || []).find(item => item.id === session.selectedSkillId) || null;
     askAI(skill);
+    return true;
+  }
+
+  /**
+   * 取消当前会话绑定的技能；输入框里的 `@技能名` 由发送前净化处理。
+   * @returns {boolean} 是否清除了绑定。
+   */
+  function clearSelectedSkill() {
+    const session = getActiveSession();
+    if (!session || !session.selectedSkillId) return false;
+    session.selectedSkillId = '';
+    session.updatedAt = Date.now();
+    schedulePersistence();
     return true;
   }
 
@@ -750,7 +757,7 @@ export function createAiChatController(context = {}) {
    * 使用当前会话的 Skill、模型、引文、历史消息与临时问题发起一次流式请求。
    * 思考链与 reasoning 字段由 aiService 分离，正文不会回流控制标签。
    *
-   * @param {{id?: string, name: string, prompt: string}} skill 当前点击的 Skill。
+   * @param {{id?: string, name: string, prompt: string}|null} [skill] 当前 Skill；空值表示普通对话。
    * @returns {void}
    */
   function askAI(skill) {
@@ -786,7 +793,7 @@ export function createAiChatController(context = {}) {
       requestMessages = buildMessages({
         quote,
         bookTitle: state.currentBook?.title || '',
-        skill,
+        skill: skill || undefined,
         chatHistory: session.messages || [],
         userPrompt: query,
       });
@@ -798,11 +805,16 @@ export function createAiChatController(context = {}) {
     if (skill?.id) {
       session.selectedSkillId = skill.id;
       recordSkillUsage(skill.id);
+    } else {
+      session.selectedSkillId = '';
     }
     const anchor = session.anchor ? { ...session.anchor } : null;
     const now = Date.now();
-    const skillName = String(skill?.name || 'AI').trim();
-    session.messages.push(createMessage('user', `${skillName}${query ? `：${query}` : ''}`, {
+    const skillName = String(skill?.name || '').trim();
+    const userContent = skillName
+      ? `${skillName}${query ? `：${query}` : ''}`
+      : (query || '请解读这段引文');
+    session.messages.push(createMessage('user', userContent, {
       quote,
       anchor,
       skillId: skill?.id || '',
@@ -830,7 +842,7 @@ export function createAiChatController(context = {}) {
     session.updatedAt = now;
     nextTick(() => resizeAIInput());
     if (/^新会话 \d+$/u.test(session.title)) {
-      session.title = buildSessionTitle(skillName, quote || query);
+      session.title = buildSessionTitle(skillName || '普通对话', quote || query);
     }
     const controller = new AbortController();
     const finish = () => {
@@ -1120,6 +1132,7 @@ export function createAiChatController(context = {}) {
     toggleSkillMenu,
     handleAIInputKeydown: handleMentionKeydown,
     selectAISkill: insertMentionSkill,
+    clearSelectedSkill,
 
     // 持久化
     flushPersistence,
