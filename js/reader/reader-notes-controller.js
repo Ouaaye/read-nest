@@ -56,7 +56,6 @@ export function createReaderNotesController(context = {}) {
   const sendSelectionToAi = context.sendSelectionToAi || (() => {});
   const runLookup = context.runLookup || (() => {});
   const lookupWordPreview = context.lookupWordPreview || (async () => null);
-  const collectWordPreview = context.collectWordPreview || (async () => null);
   const cancelWordPreview = context.cancelWordPreview || (() => {});
   const goToNote = context.jumpToNote || (async () => false);
   const cfiResolveTimeoutMs = Number.isFinite(context.cfiResolveTimeoutMs)
@@ -254,9 +253,6 @@ export function createReaderNotesController(context = {}) {
       word,
       selection,
       result: null,
-      saved: false,
-      collectedId: '',
-      collecting: false,
       error: '',
     };
     Object.assign(selectionMenu, { show: false });
@@ -271,15 +267,11 @@ export function createReaderNotesController(context = {}) {
         return null;
       }
       activeWordCard.result = payload.result || null;
-      activeWordCard.saved = Boolean(payload.collected);
-      activeWordCard.collectedId = String(payload.collectedId || '');
       toolbar.updateWordCard({
         word,
         loading: false,
         error: '',
         result: activeWordCard.result,
-        saved: activeWordCard.saved,
-        collecting: false,
       });
       return activeWordCard.result;
     } catch (error) {
@@ -289,45 +281,6 @@ export function createReaderNotesController(context = {}) {
       toolbar.updateWordCard({ word, loading: false, error: message });
       return null;
     }
-  }
-
-  /** 微卡片存词：复用现有生词仓库，保存成功后在卡片内联动高亮。 */
-  async function saveWordFromCard(selection, word) {
-    const card = activeWordCard;
-    if (!card || card.word.toLowerCase() !== String(word || '').toLowerCase()) return null;
-    if (card.saved) return card.collectedId || null;
-    if (card.collecting) return null;
-    card.collecting = true;
-    const toolbar = getToolbar();
-    toolbar?.updateWordCard?.({
-      word: card.word,
-      result: card.result,
-      loading: false,
-      error: '',
-      saved: false,
-      collecting: true,
-    });
-    const id = await collectWordPreview({
-      word: card.word,
-      displayWord: card.selection?.text || card.word,
-      result: card.result,
-      selection: card.selection,
-    });
-    if (activeWordCard !== card) return id;
-    card.collecting = false;
-    if (id) {
-      card.saved = true;
-      card.collectedId = String(id);
-    }
-    toolbar?.updateWordCard?.({
-      word: card.word,
-      result: card.result,
-      loading: false,
-      error: card.error || '',
-      saved: card.saved,
-      collecting: false,
-    });
-    return id;
   }
 
   function handleTextSelection(selection = globalSelection()) {
@@ -736,7 +689,6 @@ export function createReaderNotesController(context = {}) {
       case 'ai': sendSelectionToAi(action.selection?.text, action.selection); break;
       case 'dictionary': if (action.selection?.text) runLookup(action.selection.text, action.selection); break;
       case 'copy': showToast(action.copied ? '已复制' : '复制失败，请手动复制'); break;
-      case 'word-save': await saveWordFromCard(action.selection, action.word); break;
       case 'word-card-dismiss': resetWordCardState(); selectionMenu.show = false; break;
       case 'draft-save': showToast('想法草稿已保留，请先提交或清空后再操作'); break;
       case 'clear-selection':
@@ -873,7 +825,6 @@ export async function __testReaderNotesControllerSuite() {
   const cardUpdates = [];
   let lookupCalls = 0;
   let cancelCalls = 0;
-  let collectedPayload = null;
   const cardToolbar = {
     show() { regularShown += 1; },
     showWordCard(selection, initialState) { cardShown = { selection, initialState }; },
@@ -885,15 +836,7 @@ export async function __testReaderNotesControllerSuite() {
     getToolbar: () => cardToolbar,
     lookupWordPreview: async () => {
       lookupCalls += 1;
-      return {
-        result: { phonetic: '/həˈloʊ/', definitions: [{ pos: 'int.', meaning: '你好' }] },
-        collected: false,
-        collectedId: '',
-      };
-    },
-    collectWordPreview: async payload => {
-      collectedPayload = payload;
-      return 'vocab_preview_1';
+      return { result: { phonetic: '/həˈloʊ/', definitions: [{ pos: 'int.', meaning: '你好' }] } };
     },
     cancelWordPreview: () => { cancelCalls += 1; },
   });
@@ -909,14 +852,7 @@ export async function __testReaderNotesControllerSuite() {
     accepted === wordSelection
       && cardShown?.initialState?.word === 'hello'
       && lookupCalls === 1
-      && cardUpdates.some(update => update.result?.phonetic === '/həˈloʊ/')
-      && cardUpdates.some(update => update.saved === false),
-  );
-  await cardController.handleToolbarAction({ type: 'word-save', selection: wordSelection, word: 'hello' });
-  checks.push(
-    collectedPayload?.word === 'hello'
-      && collectedPayload?.selection === wordSelection
-      && cardUpdates.at(-1)?.saved === true,
+      && cardUpdates.some(update => update.result?.phonetic === '/həˈloʊ/'),
   );
 
   const ignored = cardController.handleTextSelection({

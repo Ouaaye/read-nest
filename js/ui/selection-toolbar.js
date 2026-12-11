@@ -14,7 +14,6 @@
  *   - { type: 'copy', selection, copied }
  *   - { type: 'draft-save', text, selection }                    草稿保护触发（外部点击被拦截）
  *   - { type: 'clear-selection', selection }                     工具条被外部点击关闭，宿主应清空选区
- *   - { type: 'word-save', word, selection }                    双击微卡片存词
  *   - { type: 'word-card-dismiss', selection, reason }          双击微卡片因外部点击/滚动/Esc 关闭
  *
  * 持久化：「上次使用的颜色与样式」写入 localStorage（失败静默降级为内存）。
@@ -103,7 +102,6 @@ export class SelectionToolbar {
     this._wordTitle = null;
     this._wordPhonetic = null;
     this._wordMeaning = null;
-    this._wordSaveBtn = null;
 
     this._onPointerDown = this._onPointerDown.bind(this);
     this._onResize = this._onResize.bind(this);
@@ -200,8 +198,6 @@ export class SelectionToolbar {
       word: String(initialState.word || selectionData.text || '').trim(),
       loading: false,
       result: null,
-      saved: false,
-      collecting: false,
       error: '',
       ...initialState,
     };
@@ -334,18 +330,6 @@ export class SelectionToolbar {
       }
     }
 
-    const saveBtn = this._wordSaveBtn;
-    if (saveBtn) {
-      const disabled = Boolean(data.saved || data.collecting || data.loading || data.error);
-      saveBtn.disabled = disabled;
-      saveBtn.textContent = data.saved
-        ? '✓ 已存入生词本'
-        : (data.collecting ? '存入中…' : '＋ 存入生词本');
-      saveBtn.style.opacity = disabled ? '0.72' : '1';
-      saveBtn.style.background = data.saved
-        ? 'color-mix(in srgb, var(--reader-text-title) 16%, var(--reader-bg-elevated))'
-        : 'var(--reader-hover-bg)';
-    }
     this._reposition();
     return true;
   }
@@ -549,32 +533,12 @@ export class SelectionToolbar {
       color: 'var(--reader-text-main)',
     });
 
-    const footer = this._el('div', 'wr-word-card__footer');
-    Object.assign(footer.style, { display: 'flex', justifyContent: 'flex-end' });
-    const saveBtn = this._el('button', 'wr-word-card__save');
-    saveBtn.setAttribute('type', 'button');
-    saveBtn.setAttribute('data-action', 'word-save');
-    saveBtn.textContent = '＋ 存入生词本';
-    Object.assign(saveBtn.style, {
-      border: '1px solid var(--reader-border-line)',
-      borderRadius: '8px', padding: '5px 10px',
-      color: 'var(--reader-text-title)', background: 'var(--reader-hover-bg)',
-      fontSize: '12px', cursor: 'pointer',
-    });
-    saveBtn.addEventListener('click', () => {
-      if (!this._wordCard || this._wordCard.saved || this._wordCard.collecting) return;
-      this._emit({ type: 'word-save', word: this._wordCard.word });
-    });
-    footer.appendChild(saveBtn);
-
     root.appendChild(header);
     root.appendChild(meaning);
-    root.appendChild(footer);
     this._root = root;
     this._wordTitle = title;
     this._wordPhonetic = phonetic;
     this._wordMeaning = meaning;
-    this._wordSaveBtn = saveBtn;
     this._applyThemeVars(this._currentTheme || 'ivory');
   }
 
@@ -1189,7 +1153,7 @@ export class SelectionToolbar {
     }
     this._root = this._palette = this._commentBox = this._textarea = this._deleteBtn = this._quoteBox = null;
     this._resizeObserver = null;
-    this._wordTitle = this._wordPhonetic = this._wordMeaning = this._wordSaveBtn = null;
+    this._wordTitle = this._wordPhonetic = this._wordMeaning = null;
     this._wordCard = null;
   }
 
@@ -1521,13 +1485,6 @@ export async function __testSelectionToolbarSuite() {
       && phonetic?.textContent === '/həˈloʊ/'
       && definitions.length === 2
       && findNode(definitions[0], 'data-word-role', 'meaning')?.textContent === '你好',
-  );
-  findNode(doc.body, 'data-action', 'word-save').click();
-  check(
-    'word save action uses current selection',
-    actions[actions.length - 1].type === 'word-save'
-      && actions[actions.length - 1].word === 'hello'
-      && tb.isWordCardShowing(),
   );
   doc.fire('scroll', doc.body);
   check(

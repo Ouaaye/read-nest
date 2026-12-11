@@ -558,7 +558,6 @@ async function readResponseText(response) {
  * @param {Function} [context.showToast] 轻量通知回调
  * @param {Function} [context.getBooks] 书架快照来源，缺省回落到 db.getAllBooks()
  * @param {Function} [context.getReadingLogs] 阅读日志来源，缺省回落到 db.getReadingLogs()
- * @param {Function} [context.getVocabulary] 生词快照来源，缺省分页读取 db.getVocabularyList()
  * @param {Function} [context.getSettings] 设置快照来源（宿主 collectBackupSettings）
  * @param {Function} [context.validateSettings] 恢复前设置校验器；由宿主注入，缺省跳过详细校验
  * @param {Function} [context.isRestoringBackup] 读取宿主 restoringBackup 哨兵锁
@@ -580,7 +579,6 @@ export function createR2BackupService(context) {
     showToast,
     getBooks,
     getReadingLogs,
-    getVocabulary,
     getSettings,
     validateSettings,
     isRestoringBackup,
@@ -607,40 +605,6 @@ export function createR2BackupService(context) {
   let busy = false;
 
   /**
-   * 分页读取全部生词，缺省注入时回落到 db.getVocabularyList。
-   *
-   * @returns {Promise<Array<Object>>} 生词快照。
-   */
-  async function readVocabularySnapshot() {
-    if (typeof getVocabulary === 'function') {
-      const value = await getVocabulary();
-      return Array.isArray(value) ? deepToRaw(value) : [];
-    }
-    if (typeof db.getVocabularyList !== 'function') return [];
-
-    const items = [];
-    let cursor = null;
-    for (let pageIndex = 0; pageIndex < 10_000; pageIndex += 1) {
-      const page = await db.getVocabularyList({ limit: 500, cursor });
-      if (!Array.isArray(page) || page.length === 0) break;
-      items.push(...page);
-      if (page.length < 500) break;
-      const last = page[page.length - 1];
-      const nextCursor = {
-        createdAt: last?.createdAt,
-        id: last?.id,
-      };
-      if (
-        cursor
-        && nextCursor.createdAt === cursor.createdAt
-        && nextCursor.id === cursor.id
-      ) break;
-      cursor = nextCursor;
-    }
-    return deepToRaw(items);
-  }
-
-  /**
    * 生成 v2 冷备快照；二进制与 Date 由 export-service 显式编码。
    *
    * @returns {Promise<Object>} 可直接 JSON.stringify 的 payload
@@ -653,7 +617,6 @@ export function createR2BackupService(context) {
     const backupData = {
       books: Array.isArray(booksSource) ? booksSource : [],
       logs: deepToRaw(Array.isArray(logsSource) ? logsSource : []),
-      vocabulary: await readVocabularySnapshot(),
     };
     if (typeof getSettings === 'function') {
       const settings = getSettings();
@@ -760,13 +723,12 @@ export function createR2BackupService(context) {
         bytes: toBytes(body).length,
         books: snapshot.books.length,
         logs: snapshot.logs.length,
-        vocabulary: snapshot.vocabulary?.length || 0,
         etag,
         exportedAt: snapshot.exportedAt,
       };
       showToast?.(
         'R2 冷备上传完成：' + summary.books + ' 本书，' + summary.logs
-          + ' 条日志，' + summary.vocabulary + ' 条生词',
+          + ' 条日志',
         4200,
       );
       return summary;
@@ -821,14 +783,13 @@ export function createR2BackupService(context) {
 
       const books = deepToRaw(backup?.books ?? []);
       const logs = deepToRaw(backup?.logs ?? []);
-      const vocabulary = deepToRaw(Array.isArray(backup?.vocabulary) ? backup.vocabulary : []);
 
       // 宿主在钩子内停止未决写入链路并置 restoringBackup 哨兵锁。
       if (typeof onBeforeRestore === 'function') {
         restoreToken = await onBeforeRestore({ backup, settingEntries });
       }
 
-      const replaced = await db.replaceBackupData(books, logs, vocabulary);
+      const replaced = await db.replaceBackupData(books, logs);
       const updatedAt = replaced?.updatedAt;
       if (updatedAt !== undefined) {
         for (const book of books) book.updatedAt = updatedAt;
@@ -839,7 +800,6 @@ export function createR2BackupService(context) {
         await onRestored({
           books,
           logs,
-          vocabulary,
           settings: backup?.settings,
           settingEntries,
           databaseReplaced,
@@ -848,7 +808,7 @@ export function createR2BackupService(context) {
       }
       showToast?.(
         'R2 冷备恢复完成：' + books.length + ' 本书，' + logs.length
-          + ' 条日志，' + vocabulary.length + ' 条生词',
+          + ' 条日志',
         4200,
       );
       return {
@@ -856,7 +816,6 @@ export function createR2BackupService(context) {
         status: response.status,
         books: books.length,
         logs: logs.length,
-        vocabulary: vocabulary.length,
         exportedAt: backup?.exportedAt,
         databaseReplaced,
       };
@@ -1069,7 +1028,6 @@ export async function __testR2BackupServiceSuite(deepToRawImpl) {
     },
     deepToRaw: spyingDeepToRaw,
     getBooks: () => [proxyBook],
-    getVocabulary: () => [{ id: 'voc_snapshot_1', word: 'apple', createdAt: 1 }],
     getSettings: () => ({ 'weread:shelf-theme': 'dark' }),
     showToast: () => {},
     logger: { error: () => {} },
@@ -1140,8 +1098,7 @@ export async function __testR2BackupServiceSuite(deepToRawImpl) {
   assert(payload.schemaVersion === 2, '快照必须是 v2 schema');
   assert(payload.exportedAt === '2026-10-27T01:02:03.000Z', '快照时间必须来自注入时钟');
   assert(payload.books.length === 1 && payload.logs.length === 1, '快照必须包含全库书籍与日志');
-  assert(payload.vocabulary.length === 1 && payload.vocabulary[0].word === 'apple',
-    '快照必须包含生词本');
+  assert(payload.vocabulary === undefined, '快照不得再写出生词段');
   assert(payload.settings['weread:shelf-theme'] === 'dark', '快照必须携带设置段');
   assert(
     typeof payload.books[0].createdAt === 'object'
@@ -1188,18 +1145,16 @@ export async function __testR2BackupServiceSuite(deepToRawImpl) {
   let restoringFlag = false;
   let replacedBooks = null;
   let replacedLogs = null;
-  let replacedVocabulary = null;
   let restoredPayload = null;
   const restoreDeps = makeDeps({
     db: {
       getAllBooks: async () => [],
       getReadingLogs: async () => [],
-      replaceBackupData: async (books, logs, vocabulary) => {
+      replaceBackupData: async (books, logs) => {
         order.push('replaceBackupData');
         replacedBooks = books;
         replacedLogs = logs;
-        replacedVocabulary = vocabulary;
-        return { books, logs, vocabulary, updatedAt: UPDATED_AT };
+        return { books, logs, updatedAt: UPDATED_AT };
       },
     },
     fetch: async (url, init) => {
@@ -1229,7 +1184,7 @@ export async function __testR2BackupServiceSuite(deepToRawImpl) {
 
   const restoreService = createR2BackupService(restoreDeps);
   const restored = await restoreService.restoreBackupFromR2(rawConfig);
-  assert(restored.ok === true && restored.books === 1 && restored.logs === 1 && restored.vocabulary === 1,
+  assert(restored.ok === true && restored.books === 1 && restored.logs === 1,
     '恢复必须返回结构化统计');
   assert(
     order.join('>') === 'fetch:GET>onBeforeRestore>replaceBackupData>onRestored',
@@ -1240,12 +1195,9 @@ export async function __testR2BackupServiceSuite(deepToRawImpl) {
   assert(replacedBooks[0].updatedAt === UPDATED_AT, '替换结果的时间戳必须回写书籍');
   assert(replacedLogs.length === 1 && replacedLogs[0].readMinutes === 7,
     '阅读日志必须与书籍同事务替换');
-  assert(replacedVocabulary.length === 1 && replacedVocabulary[0].id === 'voc_restore_1',
-    '生词必须与书籍、日志同事务替换');
   assert(restoredPayload.settings['weread:shelf-theme'] === 'light',
     '宿主重载钩子必须收到设置段');
-  assert(restoredPayload.vocabulary.length === 1 && restoredPayload.vocabulary[0].id === 'voc_restore_1',
-    '宿主重载钩子必须收到生词段');
+  assert(restoredPayload.vocabulary === undefined, '宿主重载钩子不得再收到生词段');
   assert(restoreService.isBusy() === false, '恢复结束后服务互斥锁必须释放');
 
   const locked = await restoreService.restoreBackupFromR2(rawConfig);
@@ -1278,8 +1230,8 @@ export async function __testR2BackupServiceSuite(deepToRawImpl) {
       parsed.vocabulary = [{ id: 'voc_accept_1', word: 'apple', createdAt: 2 }];
     })),
   }).restoreBackupFromR2(rawConfig);
-  assert(withVocabulary.ok === true && withVocabulary.vocabulary === 1,
-    '包含生词数据的 v2 快照必须成功恢复');
+  assert(withVocabulary.ok === true && withVocabulary.vocabulary === undefined,
+    '包含生词残留字段的旧 v2 快照必须可导入但不写生词');
   const settingsToasts = [];
   const settingsFailure = await createR2BackupService({
     ...restoreDeps,

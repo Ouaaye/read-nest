@@ -27,9 +27,6 @@ function assertSupportedBackup(payload) {
   if (payload.logs !== undefined && !Array.isArray(payload.logs)) {
     throw new TypeError('冷备份 logs 必须是数组。');
   }
-  if (payload.vocabulary !== undefined && !Array.isArray(payload.vocabulary)) {
-    throw new TypeError('冷备份 vocabulary 必须是数组。');
-  }
   return payload;
 }
 
@@ -124,14 +121,12 @@ export function createBackupRestoreController(context = {}) {
     const restoreToken = payload.restoreToken;
     let books = Array.isArray(payload.books) ? payload.books : [];
     let logs = Array.isArray(payload.logs) ? payload.logs : [];
-    let vocabulary = Array.isArray(payload.vocabulary) ? payload.vocabulary : [];
     try {
       if (!databaseReplaced) {
         assertSupportedBackup(payload);
         books = snapshot(books);
         logs = snapshot(logs);
-        vocabulary = snapshot(vocabulary);
-        const replaced = await db.replaceBackupData(books, logs, vocabulary);
+        const replaced = await db.replaceBackupData(books, logs);
         for (const book of books) book.updatedAt = replaced.updatedAt;
         databaseReplaced = true;
       }
@@ -168,14 +163,13 @@ export function createBackupRestoreController(context = {}) {
       state.periodToday = Date.now();
       state.settings.open = false;
 
-      await refreshAfterRestore({ books, logs, vocabulary, databaseReplaced });
+      await refreshAfterRestore({ books, logs, databaseReplaced });
       await exitRestoreCriticalSection(restoreToken);
       if (payload.toastMessage) showToast?.(payload.toastMessage, 4200);
       return {
         ok: true,
         books: books.length,
         logs: logs.length,
-        vocabulary: vocabulary.length,
         databaseReplaced,
       };
     } catch (error) {
@@ -197,7 +191,6 @@ export function createBackupRestoreController(context = {}) {
       const settingEntries = validateSettings(backup.settings);
       if (typeof confirmRestore === 'function' && !confirmRestore(
         `恢复 ${backup.books.length} 本书与 ${backup.logs?.length || 0} 条阅读日志？\n`
-        + `生词 ${backup.vocabulary?.length || 0} 条；`
         + '当前书架正文与阅读日志将被替换，本机设备标识会保留。',
       )) return false;
 
@@ -207,7 +200,7 @@ export function createBackupRestoreController(context = {}) {
         settingEntries,
         restoreToken,
         toastMessage: `冷备份恢复完成：${backup.books.length} 本书，`
-          + `${backup.logs?.length || 0} 条日志，${backup.vocabulary?.length || 0} 条生词`,
+          + `${backup.logs?.length || 0} 条日志`,
       });
       databaseReplaced = result.databaseReplaced;
       return result;
@@ -237,11 +230,10 @@ export function createBackupRestoreController(context = {}) {
     validateSettings,
     isRestoringBackup: getRestoringLock,
     onBeforeRestore: enterRestoreCriticalSection,
-    onRestored: ({ books, logs, vocabulary, settings, settingEntries, databaseReplaced, restoreToken }) =>
+    onRestored: ({ books, logs, settings, settingEntries, databaseReplaced, restoreToken }) =>
       applyRestoredColdBackup({
         books,
         logs,
-        vocabulary,
         settings,
         settingEntries,
         databaseReplaced,

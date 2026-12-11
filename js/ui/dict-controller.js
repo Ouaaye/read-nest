@@ -24,11 +24,6 @@ import {
   persistSetting,
 } from './settings-controller.js';
 import { normalizeAnchor } from '../services/ai-workspace.js';
-import {
-  downloadBlobFile,
-  exportToAnkiTsv,
-  exportToObsidianMarkdown,
-} from '../services/card-exporter.js';
 import { getSelectionAbsoluteOffsets } from './selection-toolbar.js';
 import {
   createDictLanguageStore,
@@ -54,8 +49,6 @@ export function isSafeDictModelName(value) {
 const DICT_CONFIG_STORAGE_KEY = 'dict.weread_dict_config';
 const DICT_CONFIG_PERSIST_DELAY = 300;
 const DICT_FALLBACK_TOAST_MS = 3600;
-const VOCABULARY_CONTEXT_LIMIT = 500;
-const VOCABULARY_EXPORT_PAGE_SIZE = 500;
 /** 段落句级对照固定英译中目标：与用户的中译外目标语言解耦，稳定缓存键。 */
 const BILINGUAL_TARGET_LANG = Object.freeze({
   code: 'zh-CN',
@@ -257,13 +250,6 @@ export function createDictController(context = {}) {
   const dictLanguageStore = createDictLanguageStore({ adapter: vaultAdapter });
 
   if (!state.dict || typeof state.dict !== 'object') state.dict = {};
-  state.dict.collected ??= false;
-  state.dict.collectedId ??= '';
-  state.dict.collecting ??= false;
-  state.dict.contextSentence ??= '';
-  state.dict.displayWord ??= '';
-  state.dict.exportScope ??= 'current';
-  state.dict.exportBusy ??= false;
   if (!state.dictConfig || typeof state.dictConfig !== 'object') {
     state.dictConfig = normalizeDictConfig(DEFAULT_DICT_CONFIG);
   } else {
@@ -280,7 +266,6 @@ export function createDictController(context = {}) {
   let lookupSeq = 0;
   let lookupAbort = null;
   let previewAbort = null;
-  let collectedSeq = 0;
   let configPersistTimer = 0;
   let disposed = false;
   let stopConfigWatch = null;
@@ -596,175 +581,6 @@ export function createDictController(context = {}) {
     return String(paragraph?.textContent || '').replace(/\s+/gu, ' ').trim().slice(0, 1600);
   }
 
-  /**
-   * 从所在段落中截取包含目标单词的完整单句；找不到时回退到压缩后的段落前缀。
-   *
-   * @param {string} source 段落原文
-   * @param {string} word 目标单词
-   * @param {number} [startOffset=-1] 目标在段落中的近似字符偏移
-   * @param {number} [limit=VOCABULARY_CONTEXT_LIMIT]
-   * @returns {string}
-   */
-  function extractVocabularySentence(
-    source,
-    word,
-    startOffset = -1,
-    limit = VOCABULARY_CONTEXT_LIMIT,
-  ) {
-    const raw = String(source ?? '');
-    const target = String(word ?? '').trim();
-    const normalizedFallback = raw.replace(/\s+/gu, ' ').trim().slice(0, limit);
-    if (!raw || !target) return normalizedFallback;
-
-    const lowerRaw = raw.toLowerCase();
-    const lowerTarget = target.toLowerCase();
-    let index = -1;
-    let cursor = 0;
-    while (cursor <= lowerRaw.length) {
-      const found = lowerRaw.indexOf(lowerTarget, cursor);
-      if (found < 0) break;
-      if (
-        index < 0
-        || (Number.isFinite(startOffset) && startOffset >= 0
-          && Math.abs(found - startOffset) < Math.abs(index - startOffset))
-      ) {
-        index = found;
-      }
-      cursor = found + Math.max(1, lowerTarget.length);
-    }
-    if (index < 0) return normalizedFallback;
-
-    const boundary = /[.!?。！？\n]/u;
-    let start = index;
-    while (start > 0 && !boundary.test(raw[start - 1])) start -= 1;
-    let end = index + target.length;
-    while (end < raw.length && !boundary.test(raw[end])) end += 1;
-    if (end < raw.length) end += 1;
-
-    return (raw.slice(start, end).replace(/\s+/gu, ' ').trim() || normalizedFallback)
-      .slice(0, limit);
-  }
-
-  /** 从划词选区提取生词本语境；优先使用工具条缓存的段落文本与精确偏移。 */
-  function getVocabularyContextSentence(selection) {
-    let source = selection?.paragraphText;
-    let offset = Number.isSafeInteger(selection?.startOffset) ? selection.startOffset : -1;
-    if (!source && selection?.range) {
-      const node = selection.range.commonAncestorContainer;
-      const element = node?.nodeType === 1 ? node : node?.parentElement;
-      const paragraph = element?.closest?.('p, li, blockquote, dd, td, figcaption');
-      source = paragraph?.textContent || '';
-      const offsets = paragraph ? getSelectionAbsoluteOffsets(selection.range, paragraph) : null;
-      if (offsets) {
-        source = offsets.paragraphText || source;
-        offset = offsets.startOffset;
-      }
-    }
-    if (!source) source = selection?.text || '';
-    return extractVocabularySentence(source, selection?.text, offset);
-  }
-
-  /** 从当前词典结果提取可供生词卡片展示的释义文本。 */
-  function getVocabularyTranslation(result) {
-    const definitions = Array.isArray(result?.definitions) ? result.definitions : [];
-    const rows = definitions.map((item) => {
-      const pos = String(item?.pos || '').trim();
-      const meaning = String(item?.meaning || '').trim();
-      return [pos, meaning].filter(Boolean).join(' ');
-    }).filter(Boolean);
-    return rows.join('\n') || String(result?.translatedText || '').trim();
-  }
-
-  /** 查词开始后异步嗅探收录状态；旧查询回包不得覆盖当前按钮状态。 */
-  async function refreshWordCollected(word) {
-    const value = String(word || '').trim();
-    if (!value) {
-      state.dict.collected = false;
-      state.dict.collectedId = '';
-      return null;
-    }
-    const seq = ++collectedSeq;
-    try {
-      const record = typeof db?.isWordCollected === 'function'
-        ? await db.isWordCollected(value)
-        : null;
-      if (seq !== collectedSeq || state.dict.query !== value) return null;
-      state.dict.collected = Boolean(record);
-      state.dict.collectedId = record?.id || '';
-      return record;
-    } catch (error) {
-      console.warn('[dict-controller] 生词收录状态读取失败', error);
-      if (seq === collectedSeq && state.dict.query === value) {
-        state.dict.collected = false;
-        state.dict.collectedId = '';
-      }
-      return null;
-    }
-  }
-
-  /** 将已脱敏的生词载荷写入 IndexedDB，并尽力镜像到本地工作区。 */
-  async function persistVocabularyPayload(payload) {
-    if (typeof db?.saveVocabularyWord !== 'function') {
-      throw new Error('生词本存储尚未就绪');
-    }
-    const safePayload = sanitize(payload);
-    const id = await db.saveVocabularyWord(safePayload);
-    if (vaultAdapter && typeof vaultAdapter.writeFile === 'function') {
-      const mirror = sanitize({ ...safePayload, id, createdAt: Date.now() });
-      const mirrored = await vaultAdapter.writeFile(
-        ['database', 'vocabulary', `${id}.json`],
-        `${JSON.stringify(mirror, null, 2)}\n`,
-      ).catch(error => {
-        console.warn('[dict-controller] 生词本本地镜像失败', error);
-        return false;
-      });
-      if (!mirrored) console.warn('[dict-controller] 本地工作区未绑定或生词镜像写入被拒绝');
-    }
-    return id;
-  }
-
-  /** 将当前查词结果写入 IndexedDB 生词本，并尽力镜像到已绑定的本地工作区。 */
-  async function collectCurrentWord() {
-    const query = String(state.dict.query || '').trim();
-    if (!query) {
-      showToast('请先完成一次查词');
-      return null;
-    }
-    if (state.dict.collected) {
-      showToast('该单词已在生词本中');
-      return state.dict.collectedId || null;
-    }
-    if (state.dict.collecting) return null;
-    if (typeof db?.saveVocabularyWord !== 'function') {
-      showToast('生词本存储尚未就绪');
-      return null;
-    }
-
-    const payload = sanitize({
-      displayWord: String(state.dict.displayWord || query).trim(),
-      word: query.toLowerCase(),
-      phonetic: String(state.dict.result?.phonetic || '').trim(),
-      translation: getVocabularyTranslation(state.dict.result),
-      contextSentence: String(state.dict.contextSentence || '').slice(0, VOCABULARY_CONTEXT_LIMIT),
-      bookId: String(state.currentBook?.id || '').trim(),
-      bookTitle: String(state.currentBook?.title || '').trim(),
-    });
-
-    state.dict.collecting = true;
-    try {
-      const id = await persistVocabularyPayload(payload);
-      state.dict.collected = true;
-      state.dict.collectedId = id;
-      showToast('已存入生词本');
-      return id;
-    } catch (error) {
-      console.error('[dict-controller] 生词本写入失败', error);
-      showToast(error?.message || '存入生词本失败');
-      return null;
-    } finally {
-      state.dict.collecting = false;
-    }
-  }
 
   /** 取消双击微卡片未决查询。 */
   function cancelWordPreview() {
@@ -777,7 +593,7 @@ export function createDictController(context = {}) {
    *
    * @param {string} text 单词文本
    * @param {Object} selection 选区数据
-   * @returns {Promise<{result:Object|null, collected:boolean, collectedId:string, error?:string}|null>}
+   * @returns {Promise<{result:Object|null, error?:string}|null>}
    */
   async function lookupWordPreview(text, selection = null) {
     const query = String(text ?? '').trim();
@@ -814,26 +630,12 @@ export function createDictController(context = {}) {
         signal: controller?.signal,
       });
       if (controller?.signal.aborted) return null;
-      let record = null;
-      if (typeof db?.isWordCollected === 'function') {
-        try {
-          record = await db.isWordCollected(query);
-        } catch (error) {
-          console.warn('[dict-controller] 双击微卡片收录状态读取失败', error);
-        }
-      }
-      return {
-        result,
-        collected: Boolean(record),
-        collectedId: record?.id || '',
-      };
+      return { result };
     } catch (error) {
       if (error?.name === 'AbortError' || controller?.signal.aborted) return null;
       console.warn('[dict-controller] 双击微卡片查词失败', error);
       return {
         result: null,
-        collected: false,
-        collectedId: '',
         error: error?.message || '查词暂不可用',
       };
     } finally {
@@ -875,113 +677,6 @@ export function createDictController(context = {}) {
     });
   }
 
-  /**
-   * 双击微卡片存词入口：从选区定位完整单句，脱敏后写入既有生词本仓库。
-   *
-   * @param {{word:string, displayWord?:string, result?:Object, selection?:Object}} input
-   * @returns {Promise<string|null>} 生词记录 ID
-   */
-  async function collectWordPreview(input = {}) {
-    const word = String(input.word ?? '').trim();
-    if (!word) return null;
-    const displayWord = String(input.displayWord ?? word).trim() || word;
-    const payload = sanitize({
-      displayWord,
-      word: word.toLowerCase(),
-      phonetic: String(input.result?.phonetic || '').trim(),
-      translation: getVocabularyTranslation(input.result),
-      contextSentence: getVocabularyContextSentence(input.selection),
-      bookId: String(state.currentBook?.id || '').trim(),
-      bookTitle: String(state.currentBook?.title || '').trim(),
-    });
-    try {
-      const id = await persistVocabularyPayload(payload);
-      showToast('已存入生词本');
-      return id;
-    } catch (error) {
-      console.error('[dict-controller] 双击微卡片存词失败', error);
-      showToast(error?.message || '存入生词本失败');
-      return null;
-    }
-  }
-
-  /** 游标拉取全部目标生词，避免单次 500 条上限截断导出。 */
-  async function loadVocabularyForExport(bookId = null) {
-    const items = [];
-    let cursor = null;
-    while (true) {
-      const page = await db.getVocabularyList({
-        ...(bookId ? { bookId } : {}),
-        cursor,
-        limit: VOCABULARY_EXPORT_PAGE_SIZE,
-        descending: true,
-      });
-      if (!Array.isArray(page) || !page.length) break;
-      items.push(...page);
-      if (page.length < VOCABULARY_EXPORT_PAGE_SIZE) break;
-      cursor = page[page.length - 1];
-    }
-    return items;
-  }
-
-  /** 导出当前书籍或全库生词卡片。 */
-  async function exportVocabularyCards(kind) {
-    if (state.dict.exportBusy) return false;
-    if (typeof db?.getVocabularyList !== 'function') {
-      showToast('生词本存储尚未就绪');
-      return false;
-    }
-
-    const scope = state.dict.exportScope === 'all' ? 'all' : 'current';
-    const book = state.currentBook;
-    if (scope === 'current' && !book?.id) {
-      showToast('当前没有打开中的书籍');
-      return false;
-    }
-
-    state.dict.exportBusy = true;
-    try {
-      const items = await loadVocabularyForExport(scope === 'current' ? book.id : null);
-      if (!items.length) {
-        showToast(scope === 'current' ? '当前书籍暂无生词' : '生词本暂无记录');
-        return false;
-      }
-
-      const now = new Date();
-      const date = [
-        String(now.getFullYear()).padStart(4, '0'),
-        String(now.getMonth() + 1).padStart(2, '0'),
-        String(now.getDate()).padStart(2, '0'),
-      ].join('');
-      const titlePart = scope === 'current'
-        ? String(book.title || 'current').replace(/[<>:"/\\|?*\u0000-\u001f]/gu, '_').slice(0, 40)
-        : 'all';
-      const baseName = `weread_vocabulary_${date}_${titlePart}`;
-      if (kind === 'anki') {
-        downloadBlobFile(
-          exportToAnkiTsv(items),
-          `${baseName}.tsv`,
-          'text/tab-separated-values;charset=utf-8',
-        );
-      } else if (kind === 'obsidian') {
-        downloadBlobFile(
-          exportToObsidianMarkdown(items),
-          `${baseName}.md`,
-          'text/markdown;charset=utf-8',
-        );
-      } else {
-        throw new TypeError('未知的生词卡片导出类型');
-      }
-      showToast(`已导出 ${items.length} 条生词卡片`);
-      return true;
-    } catch (error) {
-      console.error('[dict-controller] 生词卡片导出失败', error);
-      showToast(error?.message || '生词卡片导出失败');
-      return false;
-    } finally {
-      state.dict.exportBusy = false;
-    }
-  }
 
   /**
    * 核心查词调度。每次调用替换旧 AbortController，并用递增序号阻断旧回包写回。
@@ -1008,7 +703,6 @@ export function createDictController(context = {}) {
       return null;
     }
 
-    const previousQuery = String(state.dict.query || '').trim();
     const targetLang = String(
       lookupOptions.targetLang
       || state.dictConfig?.targetLang
@@ -1034,12 +728,6 @@ export function createDictController(context = {}) {
     state.dict.query = query;
     state.dict.direction = direction;
     state.dictViewMode = viewMode;
-    state.dict.displayWord = String(selection?.text || query).trim() || query;
-    if (selection) state.dict.contextSentence = getVocabularyContextSentence(selection);
-    else if (previousQuery !== query) state.dict.contextSentence = '';
-    state.dict.collected = false;
-    state.dict.collectedId = '';
-    void refreshWordCollected(query);
     state.dict.loading = true;
     state.dict.result = null;
     if (resolved.fallbackReason) {
@@ -1445,7 +1133,6 @@ export function createDictController(context = {}) {
 
   function cancelPendingLookup() {
     lookupSeq += 1;
-    collectedSeq += 1;
     lookupAbort?.abort();
     lookupAbort = null;
     if (state.dict) state.dict.loading = false;
@@ -1512,14 +1199,8 @@ export function createDictController(context = {}) {
     runLookup,
     lookupWordPreview,
     translateParagraph,
-    collectWordPreview,
     cancelWordPreview,
     getLookupContextText,
-    getVocabularyContextSentence,
-    extractVocabularySentence,
-    refreshWordCollected,
-    collectCurrentWord,
-    exportVocabularyCards,
 
     // AI 选区流转与见解沉淀
     sendSelectionToAiWorkbench,
@@ -1971,81 +1652,7 @@ export async function __testDictControllerSuite() {
     '无并列结构的中文释义必须保持整句行',
   );
 
-  const vocabularyState = makeState({
-    currentBook: { id: 'bk_vocab', title: '测试书籍' },
-  });
-  const toastMessages = [];
-  let savedVocabulary = null;
-  let mirroredPath = '';
-  let mirroredContent = '';
-  let exportFilter = null;
-  const vocabularyController = createTestController(vocabularyState, {
-    showToast: message => toastMessages.push(message),
-    db: {
-      async isWordCollected(word) {
-        assert(word === 'Apple', '收录嗅探应传入当前原词');
-        return null;
-      },
-      async saveVocabularyWord(payload) {
-        savedVocabulary = payload;
-        return 'voc_test_1';
-      },
-      async getVocabularyList(filter) {
-        exportFilter = filter;
-        return [{ word: 'apple', displayWord: 'Apple', translation: '苹果' }];
-      },
-    },
-    vaultAdapter: {
-      async writeFile(path, content) {
-        mirroredPath = path.join('/');
-        mirroredContent = content;
-        return true;
-      },
-    },
-  });
-  vocabularyState.dict.query = 'Apple';
-  vocabularyState.dict.displayWord = 'Apple';
-  vocabularyState.dict.contextSentence = 'A'.repeat(700);
-  vocabularyState.dict.result = {
-    phonetic: '/ˈæp.əl/',
-    definitions: [{ pos: 'n.', meaning: '苹果\n果实' }],
-  };
-  await vocabularyController.refreshWordCollected('Apple');
-  assert(vocabularyState.dict.collected === false, '未收录词应显示可收藏状态');
-  const vocabularyId = await vocabularyController.collectCurrentWord();
-  assert(vocabularyId === 'voc_test_1' && vocabularyState.dict.collected === true,
-    '收藏成功后应更新按钮状态');
-  assert(savedVocabulary.displayWord === 'Apple' && savedVocabulary.word === 'apple',
-    '生词载荷必须包含原词与归一化词');
-  assert(savedVocabulary.contextSentence.length === VOCABULARY_CONTEXT_LIMIT,
-    '生词语境必须截断至 500 字符');
-  assert(savedVocabulary.bookId === 'bk_vocab' && savedVocabulary.bookTitle === '测试书籍',
-    '生词载荷必须携带当前书籍');
-  assert(mirroredPath === 'database/vocabulary/voc_test_1.json'
-    && JSON.parse(mirroredContent).id === 'voc_test_1', '收藏后必须调用本地工作区镜像落盘');
-  assert(toastMessages.includes('已存入生词本'), '收藏成功必须弹出 Toast');
-
-  vocabularyState.dict.exportScope = 'current';
-  assert(await vocabularyController.exportVocabularyCards('anki') === true,
-    'Anki 导出入口应成功拉取并生成文件');
-  assert(exportFilter?.bookId === 'bk_vocab' && exportFilter.limit === VOCABULARY_EXPORT_PAGE_SIZE,
-    '当前书籍导出必须使用 bookId 过滤');
-
-  assert(
-    vocabularyController.extractVocabularySentence(
-      'First sentence. Apple is here! Next sentence.',
-      'Apple',
-      16,
-    ) === 'Apple is here!',
-    '双击存词必须向上/向下截取包含目标词的完整单句',
-  );
-  assert(
-    vocabularyController.extractVocabularySentence('x'.repeat(700), 'x', 10).length === 500,
-    '双击存词语境必须严格截断至 500 字符',
-  );
-
   let previewArgs = null;
-  let previewSaved = null;
   const previewState = makeState({ currentBook: { id: 'bk_preview', title: '双击查词' } });
   previewState.dict.query = 'unchanged';
   const previewController = createTestController(previewState, {
@@ -2061,15 +1668,6 @@ export async function __testDictControllerSuite() {
         };
       },
     },
-    db: {
-      async isWordCollected(word) {
-        return word === 'hello' ? { id: 'voc_existing' } : null;
-      },
-      async saveVocabularyWord(payload) {
-        previewSaved = payload;
-        return 'voc_preview_1';
-      },
-    },
     openDictPane: () => { throw new Error('双击微卡片不得打开右侧查词栏'); },
   });
   const previewSelection = {
@@ -2078,10 +1676,8 @@ export async function __testDictControllerSuite() {
   };
   const preview = await previewController.lookupWordPreview('hello', previewSelection);
   assert(
-    preview?.result?.phonetic === '/həˈloʊ/'
-      && preview.collected === true
-      && preview.collectedId === 'voc_existing',
-    '双击预览必须复用查词服务并返回收录状态',
+    preview?.result?.phonetic === '/həˈloʊ/',
+    '双击预览必须复用查词服务并返回结果',
   );
   assert(
     previewArgs?.query === 'hello'
@@ -2091,20 +1687,6 @@ export async function __testDictControllerSuite() {
       && previewState.dict.query === 'unchanged',
     '双击预览必须使用定义态与独立 AbortSignal，且不得污染右侧查词状态',
   );
-  const previewId = await previewController.collectWordPreview({
-    word: 'hello',
-    displayWord: 'hello',
-    result: preview.result,
-    selection: previewSelection,
-  });
-  assert(
-    previewId === 'voc_preview_1'
-      && previewSaved?.word === 'hello'
-      && previewSaved?.contextSentence === 'She said hello to the room.'
-      && previewSaved?.bookId === 'bk_preview',
-    '双击微卡片存词必须写入完整单句、书籍信息和归一化单词',
-  );
-
   let previewSignal = null;
   let releasePreview;
   const pendingPreview = new Promise(resolve => { releasePreview = resolve; });

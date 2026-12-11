@@ -71,19 +71,6 @@ const BACKUP_LOG_FIELDS = Object.freeze([
     'date', 'readMinutes', 'notesCreated', 'updatedAt',
 ]);
 
-/** 生词卡片导出白名单；保持既有卡片字段口径。 */
-export const VOCAB_EXPORT_FIELDS = Object.freeze([
-    'id', 'word', 'displayWord', 'phonetic', 'translation',
-    'contextSentence', 'bookId', 'bookTitle', 'createdAt',
-]);
-
-/** 冷备份生词白名单；比卡片导出多保留复习阶段与来源快照。 */
-const BACKUP_VOCABULARY_FIELDS = Object.freeze([
-    'id', 'word', 'displayWord', 'phonetic', 'translation', 'contextSentence',
-    'bookId', 'bookTitle', 'reviewStage', 'createdAt', 'updatedAt',
-    'lastReviewedAt', 'correctCount', 'wrongCount', 'mastered',
-]);
-
 /** 递归投影时永不读取的字段名，避免嵌套临时状态重新进入快照。 */
 const PROJECTION_FORBIDDEN_KEYS = new Set([
     'chapters', 'file', 'coverImage', 'sections', 'readerFile', 'sourceFile',
@@ -700,46 +687,9 @@ function projectBackupLog(log) {
 }
 
 /**
- * 投影生词卡片导出字段，保持既有卡片字段口径。
- *
- * @param {Array<Object>} vocabList 原始生词列表。
- * @returns {Array<Object>} 只含 VOCAB_EXPORT_FIELDS 的独立普通对象数组。
- * @throws {TypeError} 输入不是数组。
- */
-export function projectVocabList(vocabList) {
-    if (!Array.isArray(vocabList)) throw new TypeError('vocabList 必须是数组。');
-    return vocabList
-        .filter((item) => isObject(item))
-        .map((item) => ({
-            id: stringValue(item.id),
-            word: stringValue(item.word),
-            displayWord: stringValue(item.displayWord),
-            phonetic: stringValue(item.phonetic),
-            translation: stringValue(item.translation),
-            contextSentence: stringValue(item.contextSentence),
-            bookId: stringValue(item.bookId),
-            bookTitle: stringValue(item.bookTitle),
-            createdAt: typeof item.createdAt === 'number' && Number.isFinite(item.createdAt)
-                ? Math.trunc(item.createdAt)
-                : 0,
-        }));
-}
-
-/**
- * 投影冷备份生词，保留学习进度与来源快照。
- *
- * @param {Object} item 原始生词。
- * @returns {Object} 独立生词对象。
- */
-function projectBackupVocabularyItem(item) {
-    if (!isObject(item)) return {};
-    return copyProjectedFields(item, BACKUP_VOCABULARY_FIELDS);
-}
-
-/**
  * 对冷备份顶层数据执行统一白名单投影。
  *
- * books、logs 与 vocabulary 均返回独立普通对象数组；settings 逐层复制，
+ * books 与 logs 均返回独立普通对象数组；settings 逐层复制，
  * 但不接受 Blob、TypedArray、非普通类实例或临时 UI 字段。
  *
  * @param {Object} backupData 原始冷备份数据。
@@ -765,12 +715,6 @@ export function projectBackupData(backupData) {
             throw new TypeError('backupData.logs 必须是数组。');
         }
         output.logs = backupData.logs.map(projectBackupLog);
-    }
-    if (backupData.vocabulary !== undefined) {
-        if (!Array.isArray(backupData.vocabulary)) {
-            throw new TypeError('backupData.vocabulary 必须是数组。');
-        }
-        output.vocabulary = backupData.vocabulary.map(projectBackupVocabularyItem);
     }
     return output;
 }
@@ -1125,7 +1069,7 @@ export async function buildBackupPayload(backupData, now = Date.now()) {
         books: await encodeBackupValue(projected.books),
     };
 
-    for (const key of ['settings', 'logs', 'vocabulary']) {
+    for (const key of ['settings', 'logs']) {
         if (projected[key] !== undefined) {
             payload[key] = await encodeBackupValue(projected[key]);
         }
@@ -1266,10 +1210,10 @@ function buildBackupFilename(now) {
 /**
  * 导出 v2 全站冷备份。
  *
- * books、settings、logs、vocabulary 中的二进制会被显式编码而不是静默丢弃。
+ * books、settings、logs 中的二进制会被显式编码而不是静默丢弃。
  * success 仅表示浏览器下载动作已触发，不代表磁盘已落盘。
  *
- * @param {{books: Array<Object>, settings?: Object, logs?: Array<Object>, vocabulary?: Array<Object>}} backupData
+ * @param {{books: Array<Object>, settings?: Object, logs?: Array<Object>}} backupData
  * @returns {Promise<{success: boolean, filename: string}>} 导出结果。
  */
 export async function exportAllBackup(backupData) {
@@ -1288,7 +1232,7 @@ export async function exportAllBackup(backupData) {
  * 使用 FileReader 读取并严格校验 v2 全站冷备份。
  *
  * @param {File|Blob} file 用户选择的 JSON 文件。
- * @returns {Promise<{schemaVersion: number, books: Array<Object>, settings?: Object, logs?: Array<Object>, vocabulary?: Array<Object>}>}
+ * @returns {Promise<{schemaVersion: number, books: Array<Object>, settings?: Object, logs?: Array<Object>}>}
  * 恢复后的数据。
  * @throws {TypeError|Error} 文件、JSON、schemaVersion 或数据结构无效。
  */
@@ -1321,7 +1265,7 @@ export async function importAllBackup(file) {
         schemaVersion: BACKUP_SCHEMA_VERSION,
         books: projected.books,
     };
-    for (const key of ['settings', 'logs', 'vocabulary']) {
+    for (const key of ['settings', 'logs']) {
         if (projected[key] !== undefined) result[key] = projected[key];
     }
     return result;

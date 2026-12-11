@@ -17,7 +17,6 @@
  */
 
 import { deepToRaw } from '../utils/raw.js';
-import { compareTimestampWithTieBreaker } from '../utils/sort.js';
 import { createCursorPageCollector, normalizeCursorOffset } from '../utils/cursor-page.js';
 
 /** 数据库名称；保留旧 Demo 名称以兼容已有本地书籍。 */
@@ -28,7 +27,8 @@ const DB_NAME = 'WeReadProDB';
  * v1：books。
  * v2：新增 books 索引及 reading_logs，不删除或重写已有书籍。
  * v3：新增 settings 轻量配置快照仓库，绑定敏感模型与 Gist 凭证。
- * v4：新增 vocabulary 生词本仓库及 word/bookId/createdAt 索引。
+ * v4：历史 schema 新增 vocabulary 生词本仓库及索引；生词读写入口已退役，
+ * 仅保留既有数据库兼容，不再提供生词读写 API。
  */
 const DB_VERSION = 4;
 
@@ -80,129 +80,6 @@ const READING_STATUS_INDEX = 'readingStatus';
  * @property {number} notesCreated 非负整数；本模块记录时长时保留该值。
  * @property {number} updatedAt 最近更新时间，Unix 毫秒时间戳。
  */
-
-/**
- * @typedef {Object} VocabularyWord
- * @property {string} id 生词主键，形如 voc_<毫秒时间戳>_<随机后缀>。
- * @property {string} word 规范化后的小写单词，供索引和大小写不敏感查询使用。
- * @property {string} displayWord 调用方提供的原始词形。
- * @property {string|null} bookId 来源书籍 ID。
- * @property {string} contextSentence 截断后的上下文例句。
- * @property {number} reviewStage 复习阶段，默认 0。
- * @property {number} createdAt 创建时间，Unix 毫秒整数。
- * @property {number} updatedAt 最近写入时间，Unix 毫秒整数。
- */
-
-/** 上下文例句最多保留 500 个 UTF-16 单元，避免把整章正文写入生词本。 */
-const MAX_CONTEXT_SENTENCE_LENGTH = 500;
-
-/** 默认分页大小与单次上限。 */
-const DEFAULT_VOCABULARY_LIMIT = 100;
-const MAX_VOCABULARY_LIMIT = 500;
-
-/** 同毫秒内生成多个 ID 时的进程内递增后缀。 */
-let vocabularySequence = 0;
-
-function createVocabularyId(now = Date.now()) {
-    vocabularySequence = (vocabularySequence + 1) % 0x10000;
-    let entropy;
-    try {
-        const random = new Uint32Array(1);
-        globalThis.crypto.getRandomValues(random);
-        entropy = random[0];
-    } catch {
-        entropy = Math.floor(Math.random() * 0xFFFFFFFF);
-    }
-    return `voc_${now}_${entropy.toString(36)}${vocabularySequence.toString(36)}`;
-}
-
-function validateVocabularyId(id) {
-    if (typeof id !== 'string' || !id.trim()) {
-        throw new TypeError('vocabulary.id 必须是非空字符串。');
-    }
-}
-
-function normalizeVocabularyWord(value) {
-    if (typeof value !== 'string' || !value.trim()) {
-        throw new TypeError('vocabulary.word 必须是非空字符串。');
-    }
-    const displayWord = value.trim();
-    return { displayWord, word: displayWord.toLowerCase() };
-}
-
-function normalizeBookId(bookId) {
-    if (bookId === null || bookId === undefined) return null;
-    if (typeof bookId !== 'string') {
-        throw new TypeError('vocabulary.bookId 必须是非空字符串或 null。');
-    }
-    if (!bookId.trim()) return null;
-    return bookId.trim();
-}
-
-function normalizeReviewStage(value, fallback = 0) {
-    if (value === undefined) return fallback;
-    if (!Number.isSafeInteger(value) || value < 0) {
-        throw new TypeError('vocabulary.reviewStage 必须是非负整数。');
-    }
-    return value;
-}
-
-function normalizeVocabularyCursor(cursor) {
-    if (cursor === null || cursor === undefined) return null;
-    if (Number.isSafeInteger(cursor)) return { createdAt: cursor, id: null };
-    if (cursor && typeof cursor === 'object' && Number.isSafeInteger(cursor.createdAt)) {
-        return {
-            createdAt: cursor.createdAt,
-            id: typeof cursor.id === 'string' && cursor.id ? cursor.id : null,
-        };
-    }
-    throw new TypeError('vocabulary cursor 必须是 createdAt 毫秒整数或含 id 的记录。');
-}
-
-function normalizeVocabularyLimit(limit) {
-    if (limit === undefined) return DEFAULT_VOCABULARY_LIMIT;
-    if (!Number.isSafeInteger(limit)) {
-        throw new TypeError('vocabulary limit 必须是安全整数。');
-    }
-    // limit <= 0 表示「本页无内容」：由 getVocabularyList 直接短路，
-    // 不建立事务、不打开游标，避免空查询付出任何 IndexedDB 成本。
-    if (limit <= 0) return 0;
-    return Math.min(limit, MAX_VOCABULARY_LIMIT);
-}
-
-/**
- * 判断记录是否严格位于生词游标之后。
- *
- * 有 id 的游标委托 `compareTimestampWithTieBreaker()`，与内存排序共用同一
- * 平局仲裁；数字游标（无 id）仍按时间戳严格比较，保持旧语义：同毫秒记录
- * 全部跳过。函数不修改记录与游标。
- *
- * @param {Object} record 待判断记录。
- * @param {{createdAt: number, id: string|null}|null} cursor 已归一化游标。
- * @param {boolean} descending 是否降序。
- * @returns {boolean} 记录在游标之后时为 true。
- */
-export function isAfterVocabularyCursor(record, cursor, descending) {
-    if (!cursor) return true;
-    if (!cursor.id) {
-        return descending
-            ? record.createdAt < cursor.createdAt
-            : record.createdAt > cursor.createdAt;
-    }
-    return compareTimestampWithTieBreaker(
-        record,
-        cursor,
-        'createdAt',
-        'id',
-        descending,
-    ) > 0;
-}
-
-function sortVocabularyRecords(records, descending) {
-    // 同毫秒平局交由 utils/sort 的确定性仲裁处理：createdAt 优先、id 字典序兜底。
-    return records.sort((left, right) =>
-        compareTimestampWithTieBreaker(left, right, 'createdAt', 'id', descending));
-}
 
 /**
  * 使用全局脱敏工具创建可结构化克隆的快照。
@@ -632,201 +509,6 @@ export class StorageDB {
         });
     }
 
-    /**
-     * 新增或更新一条生词；创建时间与更新时间均使用 Unix 毫秒整数。
-     *
-     * @param {Object} item 生词数据，word 必填。
-     * @returns {Promise<string>} 事务提交后的生词 ID。
-     */
-    async saveVocabularyWord(item) {
-        if (!item || typeof item !== 'object' || Array.isArray(item)) {
-            throw new TypeError('vocabulary item 必须是对象。');
-        }
-
-        const raw = snapshot(item);
-        const now = Date.now();
-        const normalized = normalizeVocabularyWord(raw.word);
-        const word = normalized.word;
-        const displayWord = typeof raw.displayWord === 'string' && raw.displayWord.trim()
-            ? raw.displayWord.trim()
-            : normalized.displayWord;
-        const id = typeof raw.id === 'string' && raw.id.trim()
-            ? raw.id.trim()
-            : createVocabularyId(now);
-        validateVocabularyId(id);
-
-        const record = {
-            ...raw,
-            id,
-            word,
-            displayWord,
-            bookId: normalizeBookId(raw.bookId),
-            contextSentence: typeof raw.contextSentence === 'string'
-                ? raw.contextSentence.trim().slice(0, MAX_CONTEXT_SENTENCE_LENGTH)
-                : '',
-            createdAt: now,
-            updatedAt: now,
-        };
-
-        return this.#transaction(VOCABULARY_STORE, 'readwrite', (store, set, watch) => {
-            watch(store.get(id), (existing) => {
-                record.createdAt = Number.isSafeInteger(existing?.createdAt)
-                    ? existing.createdAt
-                    : now;
-                record.reviewStage = normalizeReviewStage(
-                    raw.reviewStage,
-                    Number.isSafeInteger(existing?.reviewStage) ? existing.reviewStage : 0,
-                );
-                watch(store.put(record), () => set(id));
-            });
-        });
-    }
-
-    /**
-     * 按 ID 读取单条生词。
-     *
-     * @param {string} id 生词 ID。
-     * @returns {Promise<VocabularyWord|null>} 生词记录或 null。
-     */
-    async getVocabulary(id) {
-        validateVocabularyId(id);
-        return this.#transaction(VOCABULARY_STORE, 'readonly', (store, set, watch) => {
-            watch(store.get(id), (record) => set(record ?? null));
-        });
-    }
-
-    /**
-     * 拉取生词列表。优先按 bookId 或 word 索引筛选；无筛选时使用 createdAt 索引游标。
-     *
-     * 分页契约：
-     *   - `limit <= 0` 直接返回 []，不开启事务与游标；
-     *   - 无筛选路径使用原生 `cursor.advance(offset)` 物理跳页，被跳过的记录
-     *     不会触发结构化反序列化；`offset` 越界时游标回调收到 null，安全返回 []；
-     *   - `cursor` 仍为键集续页游标；与 `offset` 同时提供时先物理跳页，
-     *     再按键集条件过滤；
-     *   - bookId / word 索引路径的组内顺序是主键而非 createdAt，无法安全 advance，
-     *     保留内存筛选 + `slice(offset, offset + limit)` 兜底，出参与游标路径一致。
-     *
-     * @param {Object} [filter] 支持 bookId、word、cursor、offset、limit、descending/order。
-     * @returns {Promise<VocabularyWord[]>} 默认按创建时间倒序返回。
-     */
-    async getVocabularyList(filter = {}) {
-        if (!filter || typeof filter !== 'object' || Array.isArray(filter)) {
-            throw new TypeError('vocabulary filter 必须是对象。');
-        }
-
-        const bookId = normalizeBookId(filter.bookId);
-        const normalizedWord = filter.word === undefined
-            ? null
-            : normalizeVocabularyWord(filter.word).word;
-        const cursor = normalizeVocabularyCursor(filter.cursor);
-        const limit = normalizeVocabularyLimit(filter.limit);
-        const offset = normalizeCursorOffset(filter.offset);
-        const descending = !(filter.order === 'asc' || filter.descending === false);
-
-        // 契约要求：limit <= 0 短路返回，不建立事务、不打开游标。
-        if (limit <= 0) return [];
-
-        const finalize = (records, startOffset = 0) => {
-            const filtered = (records || [])
-                .filter((record) => Number.isSafeInteger(record?.createdAt))
-                .filter((record) => normalizedWord === null || record.word === normalizedWord)
-                .filter((record) => isAfterVocabularyCursor(record, cursor, descending));
-            return sortVocabularyRecords(filtered, descending)
-                .slice(startOffset, startOffset + limit);
-        };
-
-        return this.#transaction(VOCABULARY_STORE, 'readonly', (store, set, watch) => {
-            if (bookId !== null) {
-                watch(
-                    store.index(BOOK_ID_INDEX).getAll(bookId),
-                    (records) => set(finalize(records, offset)),
-                );
-                return;
-            }
-            if (normalizedWord !== null) {
-                watch(
-                    store.index(WORD_INDEX).getAll(normalizedWord),
-                    (records) => set(finalize(records, offset)),
-                );
-                return;
-            }
-
-            // createdAt 索引的顺序是 (createdAt, id)，与 sortVocabularyRecords 完全一致，
-            // 因此 offset 可以用 advance() 物理跳过，而不是整表反序列化后 slice()。
-            const range = cursor
-                ? descending
-                    ? IDBKeyRange.upperBound(cursor.createdAt)
-                    : IDBKeyRange.lowerBound(cursor.createdAt)
-                : undefined;
-            const collect = createCursorPageCollector({
-                offset,
-                limit,
-                accept: (record) => Number.isSafeInteger(record?.createdAt)
-                    && isAfterVocabularyCursor(record, cursor, descending),
-                done: (records) => set(sortVocabularyRecords(records, descending)),
-            });
-            watch(
-                store.index(CREATED_AT_INDEX).openCursor(range, descending ? 'prev' : 'next'),
-                collect,
-            );
-        });
-    }
-
-    /**
-     * 物理删除单条生词。
-     *
-     * @param {string} id 生词 ID。
-     * @returns {Promise<boolean>} 原记录存在并删除成功时为 true。
-     */
-    async deleteVocabularyWord(id) {
-        validateVocabularyId(id);
-        return this.#transaction(VOCABULARY_STORE, 'readwrite', (store, set, watch) => {
-            watch(store.getKey(id), (existing) => {
-                if (existing === undefined) {
-                    set(false);
-                    return;
-                }
-                watch(store.delete(id), () => set(true));
-            });
-        });
-    }
-
-    /**
-     * 使用 word 索引进行大小写不敏感匹配，并返回最新一条记录。
-     *
-     * @param {string} word 待查询单词。
-     * @param {string|null} [bookId=null] 可选的书籍范围。
-     * @returns {Promise<VocabularyWord|null>} 最新记录或 null。
-     */
-    async isWordCollected(word, bookId = null) {
-        const normalizedWord = normalizeVocabularyWord(word).word;
-        const normalizedBookId = normalizeBookId(bookId);
-        return this.#transaction(VOCABULARY_STORE, 'readonly', (store, set, watch) => {
-            watch(store.index(WORD_INDEX).getAll(normalizedWord), (records) => {
-                const matches = (records || [])
-                    .filter((record) => normalizedBookId === null || record.bookId === normalizedBookId)
-                    .filter((record) => Number.isSafeInteger(record.createdAt));
-                set(sortVocabularyRecords(matches, true)[0] ?? null);
-            });
-        });
-    }
-
-    /**
-     * 统计生词数量。
-     *
-     * @param {string|null} [bookId=null] 可选的书籍范围。
-     * @returns {Promise<number>} 生词数量。
-     */
-    async countVocabulary(bookId = null) {
-        const normalizedBookId = normalizeBookId(bookId);
-        return this.#transaction(VOCABULARY_STORE, 'readonly', (store, set, watch) => {
-            const request = normalizedBookId === null
-                ? store.count()
-                : store.index(BOOK_ID_INDEX).count(normalizedBookId);
-            watch(request, (count) => set(count));
-        });
-    }
 
     /**
      * 获取所有书籍。空库返回 []；真实存储错误通过 Promise 拒绝传递。
@@ -1064,25 +746,23 @@ export class StorageDB {
     }
 
     /**
-     * 原子替换全站书籍、阅读日志与生词，用于 v2 冷备份恢复。
+     * 原子替换全站书籍与阅读日志，用于 v2 冷备份恢复。
      *
-     * 所有输入在创建事务前完成校验和快照，三个对象仓库在同一 readwrite 事务内
-     * 先清空再写入；任一书、日志或生词无效时不会改动现有数据。书籍恢复记录的
-     * updatedAt 统一为本次恢复的 Unix 毫秒时间，避免依赖时区字符串；生词保留
-     * 原始 createdAt/updatedAt，以维持复习顺序与创建时间。
+     * 所有输入在创建事务前完成校验和快照，两个对象仓库在同一 readwrite 事务内
+     * 先清空再写入；任一书或日志无效时不会改动现有数据。书籍恢复记录的
+     * updatedAt 统一为本次恢复的 Unix 毫秒时间，避免依赖时区字符串。
+     * 历史 vocabulary 仓库保持原样，不在恢复事务中清空或写入。
      *
      * @param {Array<Book>} books 待恢复书籍，必须包含唯一非空 id 与字符串 title。
      * @param {Array<ReadingLog>} [logs=[]] 待恢复阅读日志。
-     * @param {Array<VocabularyWord>} [vocabulary=[]] 待恢复生词。
-     * @returns {Promise<{books: number, logs: number, vocabulary: number, updatedAt: number}>} 提交结果。
+     * @returns {Promise<{books: number, logs: number, updatedAt: number}>} 提交结果。
      * @throws {TypeError|Error|DOMException} 数据无效、克隆失败或事务失败。
      * @example
-     * await db.replaceBackupData([{ id: 'bk_st_a1b2c3d4', title: '示例' }], [], []);
+     * await db.replaceBackupData([{ id: 'bk_st_a1b2c3d4', title: '示例' }], []);
      */
-    async replaceBackupData(books, logs = [], vocabulary = []) {
+    async replaceBackupData(books, logs = []) {
         if (!Array.isArray(books)) throw new TypeError('books 必须是数组。');
         if (!Array.isArray(logs)) throw new TypeError('logs 必须是数组。');
-        if (!Array.isArray(vocabulary)) throw new TypeError('vocabulary 必须是数组。');
 
         const restoredAt = Date.now();
         const ids = new Set();
@@ -1136,51 +816,6 @@ export class StorageDB {
             };
         });
 
-        const vocabularyIds = new Set();
-        const vocabularyRecords = vocabulary.map((item, index) => {
-            if (!item || typeof item !== 'object' || Array.isArray(item)) {
-                throw new TypeError(`vocabulary[${index}] 必须是对象。`);
-            }
-            const record = snapshot(item);
-            validateVocabularyId(record.id);
-            const id = record.id.trim();
-            if (vocabularyIds.has(id)) {
-                throw new TypeError(`vocabulary 包含重复 id：${id}`);
-            }
-            const normalized = normalizeVocabularyWord(record.word);
-            const createdAt = Number.isSafeInteger(record.createdAt) && record.createdAt >= 0
-                ? record.createdAt
-                : restoredAt;
-            const updatedAt = Number.isSafeInteger(record.updatedAt) && record.updatedAt >= 0
-                ? record.updatedAt
-                : restoredAt;
-            const projected = {
-                id,
-                word: normalized.word,
-                displayWord: typeof record.displayWord === 'string' && record.displayWord.trim()
-                    ? record.displayWord.trim()
-                    : normalized.displayWord,
-                bookId: normalizeBookId(record.bookId),
-                contextSentence: typeof record.contextSentence === 'string'
-                    ? record.contextSentence.trim().slice(0, MAX_CONTEXT_SENTENCE_LENGTH)
-                    : '',
-                reviewStage: normalizeReviewStage(record.reviewStage, 0),
-                createdAt,
-                updatedAt,
-            };
-            for (const field of ['phonetic', 'translation', 'bookTitle']) {
-                if (typeof record[field] === 'string') projected[field] = record[field];
-            }
-            for (const field of ['lastReviewedAt', 'correctCount', 'wrongCount']) {
-                if (Number.isSafeInteger(record[field]) && record[field] >= 0) {
-                    projected[field] = record[field];
-                }
-            }
-            if (typeof record.mastered === 'boolean') projected.mastered = record.mastered;
-            vocabularyIds.add(id);
-            return projected;
-        });
-
         const connection = await this.open();
         return new Promise((resolve, reject) => {
             let transaction;
@@ -1188,13 +823,12 @@ export class StorageDB {
 
             try {
                 transaction = connection.transaction(
-                    [BOOKS_STORE, LOGS_STORE, VOCABULARY_STORE],
+                    [BOOKS_STORE, LOGS_STORE],
                     'readwrite',
                 );
                 transaction.oncomplete = () => resolve({
                     books: bookRecords.length,
                     logs: logRecords.length,
-                    vocabulary: vocabularyRecords.length,
                     updatedAt: restoredAt,
                 });
                 transaction.onabort = () => reject(
@@ -1206,13 +840,10 @@ export class StorageDB {
 
                 const booksStore = transaction.objectStore(BOOKS_STORE);
                 const logsStore = transaction.objectStore(LOGS_STORE);
-                const vocabularyStore = transaction.objectStore(VOCABULARY_STORE);
                 booksStore.clear();
                 logsStore.clear();
-                vocabularyStore.clear();
                 for (const record of bookRecords) booksStore.put(record);
                 for (const record of logRecords) logsStore.put(record);
-                for (const record of vocabularyRecords) vocabularyStore.put(record);
             } catch (error) {
                 if (!transaction) {
                     reject(error);
@@ -1372,267 +1003,6 @@ export async function __testStorageDBSuite() {
                 console.error('[storage/db] 测试数据清理失败：', error);
             }
         }
-    }
-
-    return passed;
-}
-
-/**
- * 生词本仓库与 v3 → v4 迁移隔离自测。
- * 使用独立随机 UUID 数据库，finally 关闭连接并删除测试库。
- *
- * @returns {Promise<boolean>} 全部断言与清理成功时为 true。
- */
-export async function __testVocabularyDBSuite() {
-    let passed = true;
-    let testName;
-    let storage;
-
-    function assert(condition, message) {
-        console.assert(condition, `[storage/vocabulary] ${message}`);
-        if (!condition) throw new Error(message);
-    }
-
-    function randomUuid() {
-        if (typeof globalThis.crypto?.randomUUID === 'function') {
-            return globalThis.crypto.randomUUID();
-        }
-        const bytes = new Uint8Array(16);
-        globalThis.crypto.getRandomValues(bytes);
-        bytes[6] = (bytes[6] & 0x0F) | 0x40;
-        bytes[8] = (bytes[8] & 0x3F) | 0x80;
-        const hex = Array.from(bytes, (value) => value.toString(16).padStart(2, '0')).join('');
-        return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
-    }
-
-    function createLegacyV3Database(name, bookId) {
-        return new Promise((resolve, reject) => {
-            const request = globalThis.indexedDB.open(name, 3);
-            request.onupgradeneeded = () => {
-                const database = request.result;
-                const books = database.createObjectStore(BOOKS_STORE, { keyPath: 'id' });
-                books.createIndex(UPDATED_AT_INDEX, UPDATED_AT_INDEX, { unique: false });
-                books.createIndex(READING_STATUS_INDEX, READING_STATUS_INDEX, { unique: false });
-                database.createObjectStore(LOGS_STORE, { keyPath: 'date' });
-                database.createObjectStore(SETTINGS_STORE, { keyPath: 'key' });
-            };
-            request.onerror = () => reject(request.error || new Error('旧版本测试库创建失败。'));
-            request.onsuccess = () => {
-                const database = request.result;
-                const transaction = database.transaction(
-                    [BOOKS_STORE, LOGS_STORE, SETTINGS_STORE],
-                    'readwrite',
-                );
-                transaction.objectStore(BOOKS_STORE).put({
-                    id: bookId,
-                    title: '迁移前旧书',
-                    updatedAt: 1,
-                });
-                transaction.objectStore(LOGS_STORE).put({
-                    date: '2026-10-30',
-                    readMinutes: 12,
-                    notesCreated: 2,
-                    updatedAt: 1,
-                });
-                transaction.objectStore(SETTINGS_STORE).put({
-                    key: 'weread:legacy',
-                    value: 'preserved',
-                    updatedAt: 1,
-                });
-                transaction.oncomplete = () => {
-                    database.close();
-                    resolve();
-                };
-                transaction.onerror = () => {
-                    database.close();
-                    reject(transaction.error || new Error('旧版本测试数据写入失败。'));
-                };
-                transaction.onabort = () => {
-                    database.close();
-                    reject(transaction.error || new Error('旧版本测试数据写入已中止。'));
-                };
-            };
-        });
-    }
-
-    try {
-        testName = `${DB_NAME}__vocab_selftest__${randomUuid()}`;
-        const legacyBookId = 'bk_st_legacy0000001';
-        await createLegacyV3Database(testName, legacyBookId);
-
-        storage = new StorageDB(testName);
-        const connection = await storage.open();
-        assert(connection.version === DB_VERSION && DB_VERSION === 4, '数据库应迁移至 v4');
-        assert(connection.objectStoreNames.contains(VOCABULARY_STORE), '应创建 vocabulary 仓库');
-        assert(connection.objectStoreNames.contains(BOOKS_STORE), '迁移不得删除 books 仓库');
-        assert(connection.objectStoreNames.contains(LOGS_STORE), '迁移不得删除 reading_logs 仓库');
-        assert(connection.objectStoreNames.contains(SETTINGS_STORE), '迁移不得删除 settings 仓库');
-
-        const schema = connection.transaction([VOCABULARY_STORE], 'readonly');
-        const vocabulary = schema.objectStore(VOCABULARY_STORE);
-        assert(vocabulary.keyPath === 'id', 'vocabulary 应使用 id 主键');
-        for (const name of [WORD_INDEX, BOOK_ID_INDEX, CREATED_AT_INDEX]) {
-            const index = vocabulary.index(name);
-            assert(index.unique === false, `${name} 应是非唯一索引`);
-        }
-
-        assert((await storage.getBook(legacyBookId))?.title === '迁移前旧书', 'books 数据不得丢失');
-        const legacyLogs = await storage.getReadingLogs('2026-10-30', '2026-10-30');
-        assert(legacyLogs[0]?.readMinutes === 12, 'reading_logs 数据不得丢失');
-        assert((await storage.getSetting('weread:legacy'))?.value === 'preserved', 'settings 数据不得丢失');
-
-        const bookId = 'bk_st_vocabulary001';
-        const otherBookId = 'bk_st_vocabulary002';
-        const alphaId = await storage.saveVocabularyWord(new Proxy({
-            word: 'alpha',
-            displayWord: 'Alpha',
-            bookId,
-            contextSentence: 'context-'.repeat(100),
-            extra: 'kept',
-            ignored: () => 'drop',
-        }, {}));
-        const betaId = await storage.saveVocabularyWord({ word: 'BETA', bookId });
-        const gammaId = await storage.saveVocabularyWord({ word: 'Gamma', bookId: otherBookId });
-        const deltaId = await storage.saveVocabularyWord({ word: 'Delta', bookId });
-
-        assert(/^voc_\d+_[a-z0-9]+$/.test(alphaId), '应生成规范生词主键');
-        const alpha = await storage.getVocabulary(alphaId);
-        assert(alpha.word === 'alpha' && alpha.displayWord === 'Alpha', 'word 应规范化并保留原词形');
-        assert(alpha.reviewStage === 0, 'reviewStage 默认应为 0');
-        assert(alpha.contextSentence.length === MAX_CONTEXT_SENTENCE_LENGTH, '上下文例句应截断');
-        assert(alpha.extra === 'kept' && !Object.hasOwn(alpha, 'ignored'), '扩展字段应脱敏保留');
-        assert(Number.isSafeInteger(alpha.createdAt) && Number.isSafeInteger(alpha.updatedAt), '时间戳应为毫秒整数');
-
-        const createdAt = alpha.createdAt;
-        await storage.saveVocabularyWord({
-            id: alphaId,
-            word: 'ALPHA',
-            bookId,
-            reviewStage: 3,
-            contextSentence: 'updated context',
-        });
-        const updatedAlpha = await storage.getVocabulary(alphaId);
-        assert(updatedAlpha.createdAt === createdAt, '更新不得改写 createdAt');
-        assert(updatedAlpha.reviewStage === 3, '更新应保存 reviewStage');
-
-        const collected = await storage.isWordCollected('aLpHa', bookId);
-        assert(collected?.id === alphaId, '大小写不敏感查询应命中最新记录');
-        assert(await storage.isWordCollected('alpha', otherBookId) === null, 'bookId 过滤应隔离');
-        assert((await storage.getVocabularyList({ bookId })).length === 3, 'bookId 索引应返回本书记录');
-        assert((await storage.getVocabularyList({ word: 'BETA' })).length === 1, 'word 索引应大小写不敏感');
-        assert(await storage.countVocabulary() === 4, '总生词数应为 4');
-        assert(await storage.countVocabulary(bookId) === 3, '本书生词数应为 3');
-
-        const pageOne = await storage.getVocabularyList({ bookId, limit: 1 });
-        const pageTwo = await storage.getVocabularyList({ bookId, limit: 1, cursor: pageOne[0] });
-        assert(pageOne.length === 1 && pageTwo.length === 1, 'createdAt 游标应支持分页');
-        assert(pageOne[0].id !== pageTwo[0].id, '游标分页不得重复记录');
-        const defaultPageOne = await storage.getVocabularyList({ limit: 1 });
-        const defaultPageTwo = await storage.getVocabularyList({ limit: 1, cursor: defaultPageOne[0] });
-        assert(defaultPageOne[0].id !== defaultPageTwo[0].id, '默认 createdAt 索引游标不得重复记录');
-        assert(defaultPageOne[0].createdAt >= defaultPageTwo[0].createdAt, '默认列表应按时间倒序');
-        const ascending = await storage.getVocabularyList({ bookId, order: 'asc' });
-        assert(ascending.length === 3, '应支持升序输出');
-
-        // advance() 物理跳页：以全量倒序结果作为基准，逐页比对同序切片。
-        const allDescending = await storage.getVocabularyList({ limit: 100 });
-        const offsetFirst = await storage.getVocabularyList({ limit: 2, offset: 0 });
-        const offsetSecond = await storage.getVocabularyList({ limit: 2, offset: 2 });
-        assert(allDescending.length === 4, '全量倒序应返回 4 条');
-        assert(offsetFirst.length === 2 && offsetSecond.length === 2, '前两页应各满 2 条');
-        assert(offsetFirst.every((record, index) => record.id === allDescending[index].id),
-            'offset=0 必须与全量倒序前两条完全一致');
-        assert(offsetSecond.every((record, index) => record.id === allDescending[index + 2].id),
-            'offset=2 必须在物理跳页后接续后两条');
-        const beyondOffset = await storage.getVocabularyList({ limit: 2, offset: 9999 });
-        assert(Array.isArray(beyondOffset) && beyondOffset.length === 0,
-            '越界 offset 必须安全返回空数组而不是抛错');
-        const negativeOffset = await storage.getVocabularyList({ limit: 2, offset: -1 });
-        assert(negativeOffset.length === 2 && negativeOffset[0].id === allDescending[0].id,
-            '负 offset 必须回落为 0');
-        const zeroLimit = await storage.getVocabularyList({ limit: 0 });
-        assert(Array.isArray(zeroLimit) && zeroLimit.length === 0, 'limit=0 必须短路返回空数组');
-        const filteredOffset = await storage.getVocabularyList({ bookId, limit: 1, offset: 1 });
-        assert(filteredOffset.length === 1 && filteredOffset[0].id === ascending[1].id,
-            '索引筛选路径必须与游标路径保持同一 offset 切片语义');
-
-        assert(await storage.deleteVocabularyWord(alphaId), '删除已有生词应返回 true');
-        assert(await storage.getVocabulary(alphaId) === null, '删除后应返回 null');
-        assert(await storage.deleteVocabularyWord(alphaId) === false, '重复删除应返回 false');
-        assert(await storage.countVocabulary() === 3, '删除后总数应减少');
-        assert(betaId && gammaId && deltaId, '其余生词应已写入');
-    } catch (error) {
-        passed = false;
-        console.error('[storage/db] 生词本自测失败：', error);
-    } finally {
-        if (storage) {
-            try {
-                await storage.close();
-            } catch (error) {
-                passed = false;
-                console.error('[storage/db] 生词本测试连接关闭失败：', error);
-            }
-        }
-        if (testName) {
-            try {
-                await new Promise((resolve, reject) => {
-                    const request = globalThis.indexedDB.deleteDatabase(testName);
-                    request.onsuccess = () => resolve();
-                    request.onerror = () => reject(request.error);
-                    request.onblocked = () => reject(new Error(`生词本测试库清理被阻塞：${testName}`));
-                });
-            } catch (error) {
-                passed = false;
-                console.error('[storage/db] 生词本测试库清理失败：', error);
-            }
-        }
-    }
-
-    return passed;
-}
-
-/**
- * 纯内存短路自测：limit <= 0 必须在开启任何 IndexedDB 事务前返回 []。
- *
- * 该套件刻意不依赖 indexedDB 全局：若短路被破坏，构造函数与 open()
- * 会在 Node 环境中直接失败，从而把回归暴露成红灯。
- *
- * @returns {Promise<boolean>} 全部断言通过时为 true。
- */
-export async function __testVocabularyPageShortCircuitSuite() {
-    let passed = true;
-    const assert = (condition, message) => {
-        if (!condition) throw new Error('[storage/vocabulary-page] ' + message);
-    };
-    const storage = new StorageDB(`${DB_NAME}__shortcircuit__`);
-
-    try {
-        assert(Array.isArray(await storage.getVocabularyList({ limit: 0 }))
-            && (await storage.getVocabularyList({ limit: 0 })).length === 0,
-        'limit=0 必须返回空数组且不触碰 IndexedDB');
-        assert((await storage.getVocabularyList({ limit: -3 })).length === 0,
-            '负 limit 必须优雅返回空数组');
-        assert((await storage.getVocabularyList({ offset: -1, limit: 0 })).length === 0,
-            '负 offset 与零 limit 组合仍应短路');
-
-        let rejected = null;
-        try {
-            await storage.getVocabularyList({ limit: 2.5 });
-        } catch (error) {
-            rejected = error;
-        }
-        assert(rejected instanceof TypeError, '非整数 limit 仍应抛 TypeError');
-
-        let filterRejected = null;
-        try {
-            await storage.getVocabularyList(null);
-        } catch (error) {
-            filterRejected = error;
-        }
-        assert(filterRejected instanceof TypeError, '非对象 filter 仍应抛 TypeError');
-    } catch (error) {
-        passed = false;
-        console.error('[storage/vocabulary-page] 自测失败：', error);
     }
 
     return passed;

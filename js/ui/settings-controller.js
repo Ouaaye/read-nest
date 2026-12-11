@@ -1217,35 +1217,6 @@ export function collectBackupSettings() {
 }
 
 /**
- * 分页读取生词本全部记录，供下载冷备份装配。
- *
- * @param {Object} db StorageDB 或兼容门面。
- * @returns {Promise<Array<Object>>} 全部生词记录。
- * @throws {TypeError} db.getVocabularyList 返回非数组。
- */
-export async function collectAllVocabulary(db) {
-  if (!db || typeof db.getVocabularyList !== 'function') return [];
-  const items = [];
-  let cursor = null;
-  for (let pageIndex = 0; pageIndex < 10_000; pageIndex += 1) {
-    const page = await db.getVocabularyList({ limit: 500, cursor });
-    if (!Array.isArray(page)) throw new TypeError('getVocabularyList 必须返回数组。');
-    if (page.length === 0) break;
-    items.push(...page);
-    if (page.length < 500) break;
-    const last = page[page.length - 1];
-    const nextCursor = { createdAt: last?.createdAt, id: last?.id };
-    if (
-      cursor
-      && nextCursor.createdAt === cursor.createdAt
-      && nextCursor.id === cursor.id
-    ) break;
-    cursor = nextCursor;
-  }
-  return items;
-}
-
-/**
  * 汇总一次手工备份的全部文件写入结果。
  *
  * 适配器契约以 false/null 表示写入失败；undefined 视为旧调用方未返回结果，
@@ -2144,14 +2115,10 @@ export function createSettingsActions(options) {
 
   const downloadAllBackup = safe(async () => {
     const logs = await getReadingLogs();
-    const vocabulary = typeof db?.getVocabularyList === 'function'
-      ? await collectAllVocabulary(db)
-      : [];
     const result = await exportAllBackup({
       books: getBooks(),
       settings: collectBackupSettings(),
       logs: deepToRaw(logs),
-      vocabulary: deepToRaw(vocabulary),
     });
     showToast(
       result.success

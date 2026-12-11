@@ -493,35 +493,6 @@ export const readerTemplate = /* html */ `\
 
           ${DICT_SETTINGS_PANEL_TEMPLATE}
 
-          <section data-testid="vocab-export-card" class="rounded-xl border p-3 space-y-2"
-                   style="background:color-mix(in srgb, var(--reader-bg-elevated) 88%, transparent);border-color:var(--reader-border-line)">
-            <div class="flex items-center justify-between gap-2">
-              <div class="min-w-0">
-                <div class="text-xs font-semibold" style="color:var(--reader-text-title)">🎴 生词卡片导出</div>
-                <div class="text-[11px] mt-0.5" style="color:var(--reader-text-sub)">按当前书籍或全库生词生成卡片</div>
-              </div>
-              <select v-model="state.dict.exportScope" aria-label="生词导出范围"
-                      class="rounded-lg border px-2 py-1 text-xs outline-none cursor-pointer"
-                      style="background:var(--reader-bg-page);color:var(--reader-text-main);border-color:var(--reader-border-line)">
-                <option value="current">当前书籍</option>
-                <option value="all">全库</option>
-              </select>
-            </div>
-            <div class="flex flex-wrap gap-2">
-              <button type="button" data-testid="vocab-export-anki"
-                      class="rounded-lg border px-2.5 py-1.5 text-xs transition hover:opacity-80 disabled:opacity-50"
-                      style="background:var(--reader-bg-elevated);color:var(--reader-text-main);border-color:var(--reader-border-line)"
-                      :disabled="state.dict.exportBusy" @click="exportVocabularyCards('anki')">
-                {{ state.dict.exportBusy ? '导出中…' : '🎴 导出 Anki 卡片 (.tsv)' }}
-              </button>
-              <button type="button" data-testid="vocab-export-obsidian"
-                      class="rounded-lg border px-2.5 py-1.5 text-xs transition hover:opacity-80 disabled:opacity-50"
-                      style="background:var(--reader-bg-elevated);color:var(--reader-text-main);border-color:var(--reader-border-line)"
-                      :disabled="state.dict.exportBusy" @click="exportVocabularyCards('obsidian')">
-                {{ state.dict.exportBusy ? '导出中…' : '📝 导出 Obsidian 笔记 (.md)' }}
-              </button>
-            </div>
-          </section>
 
           <p v-if="!state.dict.query" style="color:var(--reader-text-sub)">划词后点击工具条的「查词」。</p>
           <div v-else class="flex flex-wrap items-center justify-between gap-2 mb-3">
@@ -639,15 +610,6 @@ export const readerTemplate = /* html */ `\
             </div>
             <div class="text-xs" style="color:var(--reader-text-sub)">来源：{{ state.dict.result.source }}</div>
             <div class="flex flex-wrap items-center gap-2">
-              <button type="button" data-testid="vocab-collect"
-                      class="px-2.5 py-1 rounded border text-xs transition disabled:cursor-default"
-                      :disabled="state.dict.collected || state.dict.collecting"
-                      :style="state.dict.collected
-                        ? 'background:color-mix(in srgb, var(--reader-text-title) 12%, var(--reader-bg-elevated));color:var(--reader-text-title);border-color:var(--reader-text-title)'
-                        : 'background:var(--reader-bg-elevated);color:var(--reader-text-main);border-color:var(--reader-border-line)'"
-                      @click="collectCurrentWord()">
-                {{ state.dict.collected ? '⭐ 已在生词本' : state.dict.collecting ? '保存中…' : '⭐ 存入生词本' }}
-              </button>
               <button class="px-2.5 py-1 rounded border text-xs" style="background:var(--reader-bg-elevated);color:var(--reader-text-main);border-color:var(--reader-border-line)" @click="askAIAboutQuery()">🤖 用 AI 深度释义</button>
             </div>
           </template>

@@ -329,13 +329,6 @@ export async function bootstrap() {
       direction: '',
       loading: false,
       result: null,
-      displayWord: '',
-      contextSentence: '',
-      collected: false,
-      collectedId: '',
-      collecting: false,
-      exportScope: 'current',
-      exportBusy: false,
     },
     settings: createSettingsUiState(settingsState, initialAIProfile),
   });
@@ -610,7 +603,6 @@ export async function bootstrap() {
     sendSelectionToAi: (text, selection) => dictController.sendSelectionToAiWorkbench(text, selection),
     runLookup: (text, selection) => dictController.runLookup(text, selection),
     lookupWordPreview: (text, selection) => dictController.lookupWordPreview(text, selection),
-    collectWordPreview: payload => dictController.collectWordPreview(payload),
     cancelWordPreview: () => dictController.cancelWordPreview(),
     jumpToNote: note => lifecycleManager.goToNote(note),
   });
