@@ -73,11 +73,23 @@ async function readCoverDataUrl(vault, book) {
  */
 export async function loadVaultBooks(vault = globalThis.readnestDesktop.vault) {
     const { books, status } = unwrap(await vault.shelf());
-    const projected = books.map((book) => ({
-        ...book,
-        id: book.recordId,
-        readingStatus: { active: 'reading', imported: 'unread' }[book.status] || book.status,
-    }));
+    const projected = books.map((book) => {
+        const position = book.position && typeof book.position === 'object' && !Array.isArray(book.position)
+            ? book.position
+            : null;
+        const next = {
+            ...book,
+            id: book.recordId,
+            readingStatus: { active: 'reading', imported: 'unread' }[book.status] || book.status,
+        };
+        // 桌面记录的位置是阅读器继续阅读的唯一事实；打开前映射回既有阅读状态字段。
+        if (position) {
+            if (typeof position.cfi === 'string') next.lastCfi = position.cfi;
+            if (Number.isInteger(position.index)) next.currentChapter = position.index;
+            if (Number.isFinite(position.percent)) next.progress = position.percent;
+        }
+        return next;
+    });
     await Promise.all(projected.map(async (book) => {
         const coverImage = await readCoverDataUrl(vault, book);
         if (coverImage) book.coverImage = coverImage;

@@ -46,7 +46,14 @@ const { registerExportIpcHandlers } = require('./export/export-ipc.cjs');
 const { resolveBridgeRoot } = require('./bridge/bridge-paths.cjs');
 const { createBridgeMailbox } = require('./bridge/bridge-mailbox.cjs');
 const { registerBridgeIpcHandlers } = require('./bridge/bridge-ipc.cjs');
-const { hasBridgeWakeFlag, createBridgeRunner, createBridgeWakeController } = require('./bridge/bridge-runner.cjs');
+const { BRIDGE_ERROR_CODES, createBridgeError } = require('./bridge/bridge-errors.cjs');
+const {
+    hasBridgeWakeFlag,
+    createBridgeOpenAction,
+    createBridgeDispatchAction,
+    createBridgeRunner,
+    createBridgeWakeController,
+} = require('./bridge/bridge-runner.cjs');
 const { createLauncherBindingStore } = require('./launcher/launcher-store.cjs');
 const { createLauncherFlow } = require('./launcher/launcher-flow.cjs');
 const { createHealthProbe } = require('./launcher/launcher-probe.cjs');
@@ -175,6 +182,44 @@ function wakeBridge(source) {
 }
 
 /**
+ * @param {number} milliseconds 等待时长。
+ * @returns {Promise<void>} 单次有界等待。
+ */
+function delay(milliseconds) {
+    return new Promise((resolve) => setTimeout(resolve, milliseconds));
+}
+
+/**
+ * 把 Main 换发后的 open 票据交给渲染侧宿主；冷启动时宿主可能仍在装配，按有界窗口重试。
+ * 票据只含请求 ID、书源令牌与记录键，不含源根或凭据。
+ * @param {Object} ticket 开书票据。
+ * @returns {Promise<Object>} 渲染侧宿主结果。
+ */
+async function openBridgeInRenderer(ticket) {
+    const window = mainWindow;
+    if (!window || window.isDestroyed()) {
+        throw createBridgeError(BRIDGE_ERROR_CODES.OPEN_HOST_UNAVAILABLE, '主窗口不可用，无法打开书源。');
+    }
+    const payload = JSON.stringify(ticket)
+        .replace(/\u2028/g, '\\u2028')
+        .replace(/\u2029/g, '\\u2029');
+    const deadline = Date.now() + 15000;
+    for (;;) {
+        const ready = await window.webContents.executeJavaScript(
+            'typeof globalThis.__READNEST_BRIDGE_OPEN__ === function',
+            true,
+        ).catch(() => false);
+        if (ready) {
+            return window.webContents.executeJavaScript(`globalThis.__READNEST_BRIDGE_OPEN__(${payload})`, true);
+        }
+        if (Date.now() >= deadline) {
+            throw createBridgeError(BRIDGE_ERROR_CODES.OPEN_HOST_UNAVAILABLE, '渲染侧开书宿主未就绪。');
+        }
+        await delay(250);
+    }
+}
+
+/**
  * 启动时按机器配置恢复金库绑定：只做核验与只读故障识别，失败不静默重建。
  * 路径被替换成另一个金库（vaultId 不符）时释放锁并保持未绑定，把决定权留给用户。
  * @returns {{ok: boolean, state?: string, code?: string, reason?: string}} 恢复结果。
@@ -299,13 +344,19 @@ async function startDesktopShell() {
         getMainWindow: () => mainWindow,
         services: { mailbox: bridgeMailbox },
     });
-    const bridgeRunner = createBridgeRunner({ mailbox: bridgeMailbox });
+    const bridgeOpenAction = createBridgeOpenAction({
+        store: vaultStore,
+        vaultFs,
+        sourceRegistry,
+        importFlow,
+        openInRenderer: openBridgeInRenderer,
+        forbiddenRoots: () => [vaultStore.vaultRoot(), appDataRoot, DESKTOP_ROOT, REPO_ROOT].filter(Boolean),
+    });
+    const bridgeRunner = createBridgeRunner({
+        mailbox: bridgeMailbox,
+        dispatchAction: createBridgeDispatchAction({ openAction: bridgeOpenAction }),
+    });
     bridgeWakeController = createBridgeWakeController({ mailbox: bridgeMailbox, runner: bridgeRunner });
-    if (bridgeWakePending) {
-        void wakeBridge(bridgeWakePending).catch((error) => {
-            console.error(`[desktop] bridge 冷启动唤醒失败：${error?.code || error?.message || error}`);
-        });
-    }
 
     // 书架快捷入口：只认用户显式选定的 `.exe`；探测固定 `127.0.0.1:8752/api/health`，
     // 系统浏览器只在身份与就绪契约全符合后由流程层打开；本入口不读金库、不写阅读数据。
@@ -344,6 +395,13 @@ async function startDesktopShell() {
         mainWindow = null;
     });
     await mainWindow.loadURL(ENTRY_URL);
+    // 冷启动唤醒必须等窗口与渲染侧开书宿主装配完成；vault 绑定已在窗口创建前恢复。
+    if (bridgeWakePending) {
+        const source = bridgeWakePending;
+        void wakeBridge(source).catch((error) => {
+            console.error(`[desktop] bridge 冷启动唤醒失败：${error?.code || error?.message || error}`);
+        });
+    }
 }
 
 if (!app.requestSingleInstanceLock()) {

@@ -28,6 +28,9 @@ const BRIDGE_ERROR_CODES = Object.freeze({
     MAILBOX_LAYOUT_REJECTED: 'bridge-mailbox-layout-rejected',
     ACL_REJECTED: 'bridge-acl-rejected',
     ACL_UNVERIFIABLE: 'bridge-acl-unverifiable',
+    OPEN_AWAITING_CONFIRMATION: 'bridge-open-awaiting-confirmation',
+    OPEN_CANCELLED: 'bridge-open-cancelled',
+    OPEN_HOST_UNAVAILABLE: 'bridge-open-host-unavailable',
 });
 
 /**

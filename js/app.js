@@ -792,6 +792,9 @@ export async function bootstrap() {
         isRestoringBackup: () => restoringBackup, themes: READER_THEMES, dictDefinitionMode: DICT_VIEW_MODES.DEFINITION,
         buildLayoutConfig: readerLayoutConfigForColumns, nextTick, showToast, windowObj: globalThis.window,
       });
+      if (globalThis.readnestDesktop?.vault) {
+        import('/bridge-open-host.mjs').then(({ installBridgeOpenHost }) => installBridgeOpenHost({ vault: globalThis.readnestDesktop.vault, parseBookFile, deepToRaw, openBook: book => readerActions.openBook(book), confirm: message => Promise.resolve(globalThis.confirm(message)), setShelf: books => { shelf.books = books; }, showToast })).catch(error => console.error('[bridge-open] 渲染侧宿主安装失败', error));
+      }
       watch(readerShell, element => autoHideController.bind(element), { flush: 'post' });
       watch(
         () => [

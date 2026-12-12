@@ -246,11 +246,12 @@ function createBridgeMailbox({
     }
 
     /**
-     * 渲染侧视图：去掉 `source.root`，绝对源路径不跨 IPC。
+     * 视图：默认去掉 `source.root`，绝对源路径不跨 IPC；Main 侧执行器可显式要求保留根路径。
      * @param {Object} envelope 已校验请求信封。
+     * @param {boolean} [includeSourceRoot] 是否保留 `source.root`；仅 Main 侧执行器使用。
      * @returns {Object} 脱敏视图。
      */
-    function toRendererView(envelope) {
+    function toRendererView(envelope, includeSourceRoot = false) {
         const source = envelope.source;
         const view = {
             requestId: envelope.requestId,
@@ -263,16 +264,17 @@ function createBridgeMailbox({
                 format: source.format,
             },
         };
+        if (includeSourceRoot) view.source.root = source.root;
         if (source.expectedSha256 !== undefined) view.source.expectedSha256 = source.expectedSha256;
         return view;
     }
 
     /**
      * 认领请求：同 ID 同载荷返回既有回执，不同载荷拒绝；过期件只拒收不删除。
-     * @param {{requestId: string}} request 认领参数。
+     * @param {{requestId: string, includeSourceRoot?: boolean}} request 认领参数；默认不把源根交给渲染侧。
      * @returns {Promise<Object>} `{ state: 'claimed' | 'duplicate', ... }`。
      */
-    function claimRequest({ requestId }) {
+    function claimRequest({ requestId, includeSourceRoot = false }) {
         return serialize(requestId, () => {
             const id = assertRequestId(requestId);
             const { envelope, requestSha256 } = readRequest(id);
@@ -283,12 +285,13 @@ function createBridgeMailbox({
                 }
                 return { state: 'duplicate', requestId: id, requestSha256, result: existing };
             }
-            return { state: 'claimed', requestId: id, requestSha256, request: toRendererView(envelope) };
+            return { state: 'claimed', requestId: id, requestSha256, request: toRendererView(envelope, includeSourceRoot) };
         });
     }
 
     /**
      * 发布回执：同目录临时文件 + fsync + 同卷替换 + 回读确认；已有不同回执时拒绝覆盖。
+     * 唯一例外：既有 `awaitingConfirmation` 非终态可被同载荷的终态回执替换（冲突确认后收口）。
      * @param {{requestId: string, status: string, code: string, committed?: string, result?: Object}} request 回执参数。
      * @returns {Promise<{outcome: 'published'|'replayed', requestId: string, bytes?: number}>} 发布结果。
      */
@@ -308,7 +311,11 @@ function createBridgeMailbox({
                 if (canonicalDigest(existing) === canonicalDigest(envelope)) {
                     return { outcome: 'replayed', requestId: id };
                 }
-                throw createBridgeError(BRIDGE_ERROR_CODES.REQUEST_CONFLICT, '同 ID 已有不同回执，拒绝覆盖。');
+                if (existing.status === 'awaitingConfirmation' && existing.requestSha256 === requestSha256 && status !== 'awaitingConfirmation') {
+                    // 非终态允许被同载荷终态替换；其余既有回执仍拒绝覆盖。
+                } else {
+                    throw createBridgeError(BRIDGE_ERROR_CODES.REQUEST_CONFLICT, '同 ID 已有不同回执，拒绝覆盖。');
+                }
             }
             if (!vaultFs.pathExists(paths.resultsDir)) {
                 throw createBridgeError(BRIDGE_ERROR_CODES.MAILBOX_NOT_READY, 'results/ 尚未建立，拒绝发布回执。');
