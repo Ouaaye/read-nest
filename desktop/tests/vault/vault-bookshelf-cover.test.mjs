@@ -1,8 +1,8 @@
 /**
  * @module desktop/tests/vault/vault-bookshelf-cover
- * @description 书架封面 sidecar 回归：导入时探测 `<源目录>/.ts/<源文件名>.jpg`，
- * 命中写内容寻址封面对象并透出 coverObject；READ_COVER 只按记录键回读，
- * 无 sidecar 或读失败只降级为无封面，不影响导入。
+ * @description 书架封面回归：导入只消费渲染侧解析出的内嵌封面字节并写内容寻址对象，
+ * 透出带 mimeType 的 coverObject；READ_COVER 只按记录键回读，无封面或读失败降级不影响导入。
+ * `.ts` sidecar 探测已按 2026-12-12 User 定案退役，存在也不再读取。
  *
  * 运行：`node --test desktop/tests/vault/vault-bookshelf-cover.test.mjs`
  * 边界：临时金库 + 桩 IPC，不启动 Electron；真实书库只读不触碰。
@@ -50,7 +50,7 @@ function makeTempDir(t, prefix) {
     return dir;
 }
 
-async function makeHarness(t, { withSidecar }) {
+async function makeHarness(t, { withCover, withSidecar = false }) {
     const root = makeTempDir(t, 'readnest-r016-cover-vault-');
     const appDataRoot = makeTempDir(t, 'readnest-r016-cover-app-');
     const sourceDir = makeTempDir(t, 'readnest-r016-cover-src-');
@@ -82,7 +82,13 @@ async function makeHarness(t, { withSidecar }) {
     const imported = await flow.startImport({
         sourceToken: registered.value.sourceToken,
         intent: 'open',
-        parse: { title: '潮声', author: '', format: 'txt', chapters: [{ title: '第一章', href: '0' }] },
+        parse: {
+            title: '潮声',
+            author: '',
+            format: 'txt',
+            chapters: [{ title: '第一章', href: '0' }],
+            cover: withCover ? { mimeType: 'image/jpeg', bytes: Uint8Array.from(COVER_BYTES) } : undefined,
+        },
     });
     assert.equal(imported.result, 'imported');
     return { store, appDataRoot, imported };
@@ -105,13 +111,17 @@ function createIpcHarness(store, appDataRoot) {
     return (channel, payload) => handlers.get(channel)(event, payload);
 }
 
-test('sidecar 命中：记录与投影含 coverObject，READ_COVER 回读字节一致', async (t) => {
-    const harness = await makeHarness(t, { withSidecar: true });
+test('内嵌封面命中：记录与投影含带类型 coverObject，READ_COVER 回读字节一致', async (t) => {
+    const harness = await makeHarness(t, { withCover: true });
     if (!harness) return;
     const { store, appDataRoot, imported } = harness;
 
     const record = store.readRecord(imported.recordId);
-    assert.deepEqual(record.coverObject, { sha256: sha256Hex(COVER_BYTES), bytes: COVER_BYTES.length });
+    assert.deepEqual(record.coverObject, {
+        sha256: sha256Hex(COVER_BYTES),
+        bytes: COVER_BYTES.length,
+        mimeType: 'image/jpeg',
+    });
     const shelfEntry = projectShelfEntry(record);
     assert.deepEqual(shelfEntry.coverObject, record.coverObject);
 
@@ -138,8 +148,19 @@ test('sidecar 命中：记录与投影含 coverObject，READ_COVER 回读字节�
     store.close();
 });
 
-test('sidecar 缺失：记录无 coverObject 字段，投影为 null，导入不红', async (t) => {
-    const harness = await makeHarness(t, { withSidecar: false });
+test('无内嵌封面：记录无 coverObject 字段，投影为 null，导入不红', async (t) => {
+    const harness = await makeHarness(t, { withCover: false });
+    if (!harness) return;
+    const { store, imported } = harness;
+
+    const record = store.readRecord(imported.recordId);
+    assert.equal(Object.hasOwn(record, 'coverObject'), false);
+    assert.equal(projectShelfEntry(record).coverObject, null);
+    store.close();
+});
+
+test('.ts sidecar 存在也不再读取：无内嵌封面时记录保持无封面', async (t) => {
+    const harness = await makeHarness(t, { withCover: false, withSidecar: true });
     if (!harness) return;
     const { store, imported } = harness;
 

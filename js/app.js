@@ -509,6 +509,7 @@ export async function bootstrap() {
     document,
     windowObj: globalThis.window || globalThis,
   });
+  const isDesktopRuntime = Boolean(globalThis.readnestDesktop?.vault);
 
   // ───────────── 通用工具 ─────────────
 
@@ -558,6 +559,7 @@ export async function bootstrap() {
     onAIConfigChanged: aiChatController.schedulePersistence,
     openDictPane: () => drawerController.openPane('right', 'dict'),
     closeSettings: () => modalController.closeSettings(),
+    getBackupStatus: () => persistenceCoordinator.backupStatus.value,
   });
 
   watch(() => state.settings.open, async open => {
@@ -626,6 +628,7 @@ export async function bootstrap() {
     exportBookNotesAsFile, parseBookFile, generateBookFingerprint, isWish,
     onViewModeChange: mode => { if (mode === 'card') nextTick(bookshelfActions.refreshHeatmap); },
   });
+  bookshelfActions.setVaultCommitReporter?.(persistenceCoordinator.reportVaultCommit);
 
   // 弹窗、抽屉与浮层状态机统一由 js/ui/modal-controller.js 承接（Cut 26）。
   const modalController = createModalRuntime({
@@ -825,7 +828,7 @@ export async function bootstrap() {
         ...settingsActions,
         ...customFontActions,
         ...skillSettingsActions,
-        syncNow, ...backupRestoreController, syncStatus, handleSyncStatusClick,
+        syncNow, ...backupRestoreController, syncStatus, handleSyncStatusClick, isDesktopRuntime,
         ...modalController,
         // 排版浮层开合显式委托（禁用隐式同名覆盖，模板绑定键名不变）
         toggleTypographyPopover: handleToggleTypography,

@@ -25,7 +25,7 @@ const { VAULT_ERROR_CODES, isVaultError } = require('./vault-errors.cjs');
 const { assertSha256Hex } = require('./vault-paths.cjs');
 const { COMMAND_TYPES } = require('./vault-reducer.cjs');
 const { MAX_READ_CHUNK_BYTES } = require('./vault-store.cjs');
-const { IMPORT_INTENTS } = require('../import/import-flow.cjs');
+const { IMPORT_INTENTS, COVER_MIME_TYPES, MAX_COVER_BYTES } = require('../import/import-flow.cjs');
 
 /** 金库通道表；`src/preload/preload.cjs` 内联同一份常量。 */
 const VAULT_CHANNELS = Object.freeze({
@@ -98,6 +98,28 @@ function toFailure(channel, error) {
  */
 function isPlainPayload(payload) {
     return Boolean(payload) && typeof payload === 'object' && !Array.isArray(payload);
+}
+
+/**
+ * 校验渲染侧随解析结果送来的内嵌封面字节；类型白名单与体积上限都在 Main 侧再守一次。
+ * @param {unknown} cover 待校验封面载荷 `{ mimeType, bytes }`。
+ * @returns {void}
+ * @throws {Error} 类型不在白名单、字节不是 Uint8Array 或超过上限时抛 `invalid-argument`。
+ */
+function assertCoverPayload(cover) {
+    if (!isPlainPayload(cover)) throw asVaultError('封面载荷必须是对象。');
+    const mimeType = typeof cover.mimeType === 'string' ? cover.mimeType.toLowerCase() : '';
+    if (!COVER_MIME_TYPES.includes(mimeType)) {
+        throw asVaultError('未登记的封面图片类型：' + (mimeType || '缺失'));
+    }
+    const bytes = cover.bytes;
+    if (!ArrayBuffer.isView(bytes) || bytes.BYTES_PER_ELEMENT !== 1) {
+        throw asVaultError('封面字节必须是 Uint8Array。');
+    }
+    if (bytes.byteLength < 1) throw asVaultError('封面字节不能为空。');
+    if (bytes.byteLength > MAX_COVER_BYTES) {
+        throw asVaultError(`封面图片超过 ${MAX_COVER_BYTES} 字节上限。`);
+    }
 }
 
 /**
@@ -380,6 +402,9 @@ function registerVaultIpcHandlers({ ipcMain, getMainWindow, services }) {
         if (typeof payload.sourceToken !== 'string' || !payload.sourceToken) throw asVaultError('缺少书源令牌。');
         if (payload.parse !== undefined && payload.parse !== null && typeof payload.parse !== 'object') {
             throw asVaultError('解析结果必须是对象。');
+        }
+        if (payload.parse?.cover !== undefined && payload.parse?.cover !== null) {
+            assertCoverPayload(payload.parse.cover);
         }
         return importFlow.startImport({
             sourceToken: payload.sourceToken,

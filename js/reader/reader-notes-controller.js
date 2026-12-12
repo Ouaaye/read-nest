@@ -359,17 +359,32 @@ export function createReaderNotesController(context = {}) {
           coordinateSpace: offsets.coordinateSpace,
         });
         const doc = offsets.root.ownerDocument;
-        const snapshot = book.notes || [];
+        // 桌面书架投影不带 notes：先补空数组再快照，避免把「缺字段」误判成并发改动。
+        book.notes ||= [];
+        const snapshot = book.notes.slice();
+        const versionOf = old => Number(old.updatedAt) || 0;
+        const snapshotVersions = new Map(snapshot.filter(Boolean).map(old => [old.id, versionOf(old)]));
         const normalized = await normalizeOldHighlightsForMerge(snapshot, {
           target, offsets, doc,
           resolveCfi: (cfi, label) => resolveCfiWithTimeout(view, cfi, label),
         });
-        if (state?.currentBook !== book || getAdapter() !== engine) return null;
-        if (book.notes !== snapshot || snapshot.length !== normalized.length
-          || snapshot.some((old, i) => old.id !== normalized[i]?.id || old.updatedAt !== normalized[i]?.updatedAt)) {
-          throw new Error('笔记已更新，请重新执行划线');
+        if (state?.currentBook !== book || getAdapter() !== engine) {
+          showToast('已切换书籍，本次划线未保存，请重新划线');
+          return null;
         }
-        const result = mergeTextHighlightRanges(normalized, note);
+        // 冲突只认「本次会被吸收/墓碑化的旧条目」在窗口期被他人改动；
+        // 数组身份与无关条目的变化不再拦截，新划线按 note id 重放到 await 后的实时数组。
+        const normalizedById = new Map(normalized.filter(Boolean).map(old => [old.id, old]));
+        const live = Array.isArray(book.notes) ? book.notes : [];
+        const replayBase = live.map((old) => {
+          if (!old || snapshotVersions.get(old.id) !== versionOf(old)) return old;
+          return normalizedById.get(old.id) || old;
+        });
+        const result = mergeTextHighlightRanges(replayBase, note);
+        const changedInWindow = result.absorbedNotes.some((old) => {
+          return snapshotVersions.has(old.id) && snapshotVersions.get(old.id) !== versionOf(old);
+        });
+        if (changedInWindow) throw new Error('笔记已更新，请重新执行划线');
         const merged = result.mergedNote;
         const unionRange = doc.createRange();
         const walker = doc.createTreeWalker(offsets.root, 4);

@@ -15,7 +15,7 @@
 'use strict';
 
 const path = require('node:path');
-const { randomBytes } = require('node:crypto');
+const { createHash, randomBytes } = require('node:crypto');
 
 const { VAULT_ERROR_CODES, createVaultError } = require('../vault/vault-errors.cjs');
 const { SUPPORTED_FORMATS, sourceObjectSegments, resolveInsideVault } = require('../vault/vault-paths.cjs');
@@ -30,6 +30,12 @@ const {
 
 /** 导入意图。 */
 const IMPORT_INTENTS = Object.freeze(['addWish', 'open']);
+
+/** 内嵌封面允许的图片类型；与渲染侧过桥白名单保持一致。 */
+const COVER_MIME_TYPES = Object.freeze(['image/jpeg', 'image/png', 'image/webp', 'image/gif']);
+
+/** 单个封面过桥的字节上限；超限直接拒绝，不截断伪装成可用封面。 */
+const MAX_COVER_BYTES = 8 * 1024 * 1024;
 
 /**
  * @returns {string} 操作 ID。
@@ -139,32 +145,42 @@ function createImportFlow({ store, vaultFs, sourceRegistry, now = () => new Date
     }
 
     /**
-     * 把源文件同目录 `.ts/<源文件名>.jpg` 的封面复制进本操作暂存；缺失或读失败按无封面降级。
-     * @param {{source: Object, stagingDir: string}} options 源与本次暂存目录。
-     * @returns {{stagedPath: string, sha256: string, bytes: number}|null} 封面暂存结果。
+     * 把渲染侧解析出的内嵌封面字节写入本次操作暂存。
+     * 封面唯一来源是书文件内嵌数据，`.ts` sidecar 探测已按 2026-12-12 User 定案退役。
+     * @param {{parse: Object, stagingDir: string}} options 解析结果与本次暂存目录。
+     * @returns {{stagedPath: string, sha256: string, bytes: number, mimeType: string}|null} 封面暂存结果。
+     * @throws {Error} 封面类型不在白名单或超过体积上限时抛 `invalid-argument`，不静默丢弃。
      */
-    function stageCover({ source, stagingDir }) {
-        try {
-            const sidecarPath = path.join(path.dirname(source.realPath), '.ts', `${source.fileName}.jpg`);
-            if (!vaultFs.pathExists(sidecarPath)) return null;
-            const digest = vaultFs.hashFile(sidecarPath);
-            if (!Number.isSafeInteger(digest.bytes) || digest.bytes < 1) return null;
-            const stagedPath = path.join(stagingDir, `cover-${digest.sha256}.jpg`);
-            const copied = vaultFs.copySourceToStaging({
-                sourcePath: sidecarPath,
-                stagedPath,
-                expectedSha256: digest.sha256,
-            });
-            return { stagedPath, sha256: copied.sha256, bytes: copied.bytes };
-        } catch (error) {
-            console.warn(`[import-flow] 封面 sidecar 不可用，按无封面导入：${source.fileName} ${error?.code || error?.message || error}`);
-            return null;
+    function stageCover({ parse, stagingDir }) {
+        const cover = parse?.cover;
+        if (cover === undefined || cover === null) return null;
+        const mimeType = typeof cover.mimeType === 'string' ? cover.mimeType.toLowerCase() : '';
+        if (!COVER_MIME_TYPES.includes(mimeType)) {
+            throw createVaultError(VAULT_ERROR_CODES.INVALID_ARGUMENT, '未登记的封面图片类型：' + (mimeType || '缺失'));
         }
+        const bytes = cover.bytes;
+        if (!ArrayBuffer.isView(bytes) || bytes.BYTES_PER_ELEMENT !== 1) {
+            throw createVaultError(VAULT_ERROR_CODES.INVALID_ARGUMENT, '封面字节必须是 Uint8Array。');
+        }
+        if (bytes.byteLength < 1) return null;
+        if (bytes.byteLength > MAX_COVER_BYTES) {
+            throw createVaultError(VAULT_ERROR_CODES.INVALID_ARGUMENT, `封面图片超过 ${MAX_COVER_BYTES} 字节上限。`);
+        }
+        const data = Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+        const sha256 = createHash('sha256').update(data).digest('hex');
+        const stagedPath = vaultFs.writeStagedFile({
+            stagingDir,
+            name: `cover-${sha256}.jpg`,
+            data,
+            expectedSha256: sha256,
+            expectedBytes: data.length,
+        });
+        return { stagedPath, sha256, bytes: data.length, mimeType };
     }
 
     /**
      * 构造活动记录。
-     * @param {{bookId: string, recordId: string, title: string, author: string, format: string, conflictSlot: string, sourceSha256: string, sourceBytes: number, status: string, createdAt: string, chapters?: Array<Object>, coverObject?: {sha256: string, bytes: number}}} options 记录要素。
+     * @param {{bookId: string, recordId: string, title: string, author: string, format: string, conflictSlot: string, sourceSha256: string, sourceBytes: number, status: string, createdAt: string, chapters?: Array<Object>, coverObject?: {sha256: string, bytes: number, mimeType: string}}} options 记录要素。
      * @returns {Object} 记录对象。
      */
     function buildRecord(options) {
@@ -317,7 +333,7 @@ function createImportFlow({ store, vaultFs, sourceRegistry, now = () => new Date
 
         const operationId = createOperationId();
         const staged = await stageSource({ operationId, source, format, expectedSha256: newSourceSha256 });
-        const cover = stageCover({ source, stagingDir: staged.stagingDir });
+        const cover = stageCover({ parse, stagingDir: staged.stagingDir });
         const record = buildRecord({
             bookId,
             recordId: createRecordId({ bookId, format, initialSourceSha256: newSourceSha256 }),
@@ -330,7 +346,7 @@ function createImportFlow({ store, vaultFs, sourceRegistry, now = () => new Date
             status: statusForIntent(intent),
             createdAt: now(),
             chapters: parse.chapters,
-            coverObject: cover ? { sha256: cover.sha256, bytes: cover.bytes } : undefined,
+            coverObject: cover ? { sha256: cover.sha256, bytes: cover.bytes, mimeType: cover.mimeType } : undefined,
         });
         const committed = await store.runCommand({
             type: COMMAND_TYPES.IMPORT_RECORD,
@@ -416,7 +432,7 @@ function createImportFlow({ store, vaultFs, sourceRegistry, now = () => new Date
         const title = typeof parse.title === 'string' && parse.title.trim() ? parse.title.trim() : stripExtension(source.fileName);
         const operationId = createOperationId();
         const staged = await stageSource({ operationId, source, format, expectedSha256: confirmation.newSourceSha256 });
-        const cover = stageCover({ source, stagingDir: staged.stagingDir });
+        const cover = stageCover({ parse, stagingDir: staged.stagingDir });
         const archivedLogs = store.readLogEntries({
             recordId: target.recordId,
             versionId: target.versionId,
@@ -433,7 +449,7 @@ function createImportFlow({ store, vaultFs, sourceRegistry, now = () => new Date
             status: statusForIntent(confirmation.intent),
             createdAt: target.createdAt,
             chapters: parse.chapters,
-            coverObject: cover ? { sha256: cover.sha256, bytes: cover.bytes } : undefined,
+            coverObject: cover ? { sha256: cover.sha256, bytes: cover.bytes, mimeType: cover.mimeType } : undefined,
         });
 
         const committed = await store.runCommand({
@@ -533,6 +549,8 @@ function createImportFlow({ store, vaultFs, sourceRegistry, now = () => new Date
 
 module.exports = {
     IMPORT_INTENTS,
+    COVER_MIME_TYPES,
+    MAX_COVER_BYTES,
     createOperationId,
     createConfirmationId,
     createImportFlow,

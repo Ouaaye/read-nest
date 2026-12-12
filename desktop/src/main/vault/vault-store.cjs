@@ -39,6 +39,9 @@ const { acquireVaultLock } = require('./vault-lock.cjs');
 /** 单次范围读取的字节上限；原书以有大小边界的字节流交给引擎，不传可任意访问的路径。 */
 const MAX_READ_CHUNK_BYTES = 8 * 1024 * 1024;
 
+/** 封面对象允许回读的图片类型；旧记录缺字段时按 jpeg 兼容。 */
+const COVER_MIME_TYPES = Object.freeze(['image/jpeg', 'image/png', 'image/webp', 'image/gif']);
+
 /**
  * 封面对象相对路径段：内容寻址的独立对象类，只接受 64 位摘要，
  * 不接受调用方路径或格式名，避免借封面读通道越出金库。
@@ -572,7 +575,9 @@ function createVaultStore({
                 actualBytes: bytes.length,
             });
         }
-        return { bytes, totalBytes: bytes.length, sha256, mimeType: 'image/jpeg' };
+        const storedMime = typeof cover.mimeType === 'string' ? cover.mimeType.toLowerCase() : '';
+        const mimeType = COVER_MIME_TYPES.includes(storedMime) ? storedMime : 'image/jpeg';
+        return { bytes, totalBytes: bytes.length, sha256, mimeType };
     }
 
     /**

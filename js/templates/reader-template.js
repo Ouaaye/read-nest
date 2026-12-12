@@ -125,8 +125,8 @@ export const readerTemplate = /* html */ `\
 
     <!-- Git 与本地自动备份双状态：与首页共用同一视图模型，仅使用 --reader-* Token -->
     <div class="wr-reader-status-strip" data-testid="reader-status-strip">
-      <p class="sr-only" role="status" aria-atomic="true">Git 状态：{{ syncStatus.label }}；本地备份状态：{{ backupStatus.label }}</p>
-      <button type="button" class="wr-status-pill wr-status-pill--reader wr-status-pill--compact"
+      <p class="sr-only" role="status" aria-atomic="true"><template v-if="!isDesktopRuntime">Git 状态：{{ syncStatus.label }}；</template>本地备份状态：{{ backupStatus.label }}</p>
+      <button v-if="!isDesktopRuntime" type="button" class="wr-status-pill wr-status-pill--reader wr-status-pill--compact"
               data-testid="reader-sync-status" :title="syncStatus.title"
               :aria-label="syncStatus.label + '。' + syncStatus.title"
               :disabled="syncStatus.tone === 'syncing'" :aria-busy="syncStatus.tone === 'syncing'"

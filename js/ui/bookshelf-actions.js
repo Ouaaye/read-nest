@@ -158,6 +158,8 @@ export function createBookshelfActions(context = {}) {
   /** 桌面金库桥；移除与目录重扫只在桥暴露对应方法时启用，网页线保持原行为。 */
   const getDesktopVault = () => globalThis.readnestDesktop?.vault || null;
   const desktopRemoveEnabled = () => typeof getDesktopVault()?.removeBook === 'function';
+  /** 桌面 Main 命令跟踪由 app.js 注入。 */
+  let trackVaultCommit = task => task();
 
   const getBooks = typeof context.getBooks === 'function' ? context.getBooks : () => [];
   const setBooks = typeof context.setBooks === 'function' ? context.setBooks : () => {};
@@ -842,6 +844,7 @@ export function createBookshelfActions(context = {}) {
       const { importVaultBook } = await import('/vault-bookshelf.mjs');
       const result = await importVaultBook({
         vault: globalThis.readnestDesktop.vault, parseBookFile: context.parseBookFile, deepToRaw, confirm: ask,
+        trackCommit: trackVaultCommit,
       });
       if (!result) return;
       setBooks(result.books);
@@ -1274,7 +1277,7 @@ export function createBookshelfActions(context = {}) {
         // 逐本提交：金库命令按当前 revision 串行，避免批量并发撞 revision 冲突。
         for (const book of vaultTargets) {
           try {
-            await removeVaultBook(vault, { recordId: book.recordId, versionId: book.versionId });
+            await trackVaultCommit(() => removeVaultBook(vault, { recordId: book.recordId, versionId: book.versionId }));
             deletedIds.push(book.id);
           } catch (error) {
             console.error('[bookshelf-actions] 桌面金库移除失败', book.recordId, error);
@@ -1405,11 +1408,11 @@ export function createBookshelfActions(context = {}) {
         toast('该原书没有解析出章节目录，未写入金库');
         return false;
       }
-      await rescanVaultChapters(vault, {
+      await trackVaultCommit(() => rescanVaultChapters(vault, {
         recordId: book.recordId,
         versionId: book.versionId,
         chapters,
-      });
+      }));
       const shelf = await loadVaultBooks(vault);
       setBooks(shelf.books);
       refreshBooks();
@@ -1544,6 +1547,9 @@ export function createBookshelfActions(context = {}) {
     applyShelfThemeClass,
     refreshHeatmap,
     resetHeatmap,
+    setVaultCommitReporter(reporter) {
+      trackVaultCommit = reporter;
+    },
   };
 }
 

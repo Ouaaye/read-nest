@@ -135,9 +135,11 @@ export const SETTINGS_MODAL_TEMPLATE = `
               将书架索引、单书笔记、配置与原书镜像写入浏览器授权的本地目录；已有原书镜像不覆写，缺原书时需重新导入。
             </p>
           </div>
-          <span class="shrink-0 rounded-full border px-2.5 py-1 text-xs"
+          <span class="wr-vault-badge shrink-0 rounded-full border px-2.5 py-1 text-xs inline-flex items-center gap-1.5"
+                data-testid="vault-binding-badge" :data-tone="vaultStatusBadge().tone"
                 style="border-color:var(--settings-border);color:var(--settings-text-main);background:var(--settings-bg-input)">
-            {{ state.settings.vaultBusy ? '处理中…' : state.settings.vaultBound ? '🟢 已绑定' : '⚪ 未绑定' }}
+            <span class="wr-status-pill__dot" aria-hidden="true"></span>
+            <span>{{ vaultStatusBadge().label }}</span>
           </span>
         </div>
         <div class="rounded-lg border px-3 py-2 text-xs"

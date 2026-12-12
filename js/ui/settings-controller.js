@@ -1308,6 +1308,7 @@ export function createSettingsActions(options) {
     vaultAdapter,
     openDictPane,
     closeSettings,
+    getBackupStatus,
   } = options;
 
   function notifyAIConfigChanged() {
@@ -1726,6 +1727,21 @@ export function createSettingsActions(options) {
       state.settings.vaultBound = false;
       state.settings.vaultName = '';
     }
+  }
+
+  /**
+   * 本地工作区卡片状态徽标：与顶栏本地保存胶囊共用同一状态源与 tone 语义。
+   * 绑定但从未提交时为中性「已绑定」；提交失败如实呈现；提交成功才显示 ready 绿。
+   *
+   * @returns {{ tone: string, label: string }} 供模板绑定的安全徽标。
+   */
+  function vaultStatusBadge() {
+    const status = typeof getBackupStatus === 'function' ? getBackupStatus() : null;
+    if (status?.state === 'writing') return { tone: status.tone, label: '保存中' };
+    if (status?.state === 'error') return { tone: status.tone, label: '保存失败' };
+    if (status?.state === 'ok') return { tone: status.tone, label: '已绑定' };
+    const bound = status ? status.state === 'idle' : state.settings.vaultBound;
+    return { tone: status?.tone || (bound ? 'idle' : 'neutral'), label: bound ? '已绑定' : '未绑定' };
   }
 
   /**
@@ -2200,6 +2216,7 @@ export function createSettingsActions(options) {
     saveCloudSyncSettings,
     testCloudSyncSettings,
     refreshWorkspaceStatus,
+    vaultStatusBadge,
     bindWorkspaceDirectory,
     backupWorkspaceNow,
     unbindWorkspaceDirectory,

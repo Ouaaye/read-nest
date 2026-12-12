@@ -5,6 +5,38 @@
 
 const READ_CHUNK_BYTES = 8 * 1024 * 1024;
 
+/** 内嵌封面允许过桥的图片类型；与 Main 侧白名单一致。 */
+const COVER_MIME_TYPES = Object.freeze(['image/jpeg', 'image/png', 'image/webp', 'image/gif']);
+
+/** 单个封面字节上限；超限明确拒绝导入，不截断伪装成可用封面。 */
+const MAX_COVER_BYTES = 8 * 1024 * 1024;
+
+/**
+ * 把解析器产出的 DataURL 封面解码为可结构化克隆的字节载荷。
+ * 不支持的图片类型（如 avif）按无封面导入；超过上限则明确报错终止导入。
+ * @param {string|undefined} coverImage 解析结果封面 DataURL。
+ * @returns {{mimeType: string, bytes: Uint8Array}|undefined} 过桥载荷。
+ * @throws {Error} 封面字节超过上限时抛可展示错误，不截断。
+ */
+export function decodeCoverPayload(coverImage) {
+    if (typeof coverImage !== 'string' || !coverImage.startsWith('data:')) return undefined;
+    const match = /^data:([^;,]+);base64,([\s\S]+)$/.exec(coverImage);
+    if (!match) return undefined;
+    const mimeType = match[1].trim().toLowerCase();
+    if (!COVER_MIME_TYPES.includes(mimeType)) return undefined;
+    let bytes;
+    try {
+        bytes = Uint8Array.from(atob(match[2]), character => character.charCodeAt(0));
+    } catch {
+        return undefined;
+    }
+    if (!bytes.length) return undefined;
+    if (bytes.length > MAX_COVER_BYTES) {
+        throw new Error(`内嵌封面超过 ${MAX_COVER_BYTES / 1024 / 1024} MB 上限，已拒绝导入；请压缩或移除封面后重试。`);
+    }
+    return { mimeType, bytes };
+}
+
 function unwrap(envelope) {
     if (envelope?.ok !== true) {
         throw new Error(envelope?.message || envelope?.code || '桌面金库未返回有效结果。');
@@ -138,24 +170,25 @@ async function assertVaultBound(vault) {
 
 /**
  * 从原生选择器读取待导入书源，解析并提交，完成后用金库快照核对回执。
- * @param {{vault: Object, parseBookFile: Function, deepToRaw: Function, confirm: Function}} options 桥、解析与确认依赖。
+ * @param {{vault: Object, parseBookFile: Function, deepToRaw: Function, confirm: Function, trackCommit?: Function}} options 桥、解析、确认与提交跟踪依赖。
  * @returns {Promise<Object|null>} 已核对的回执和书架，取消返回 null。
  */
-export async function importVaultBook({ vault, parseBookFile, deepToRaw, confirm }) {
+export async function importVaultBook({ vault, parseBookFile, deepToRaw, confirm, trackCommit = task => task() }) {
     await assertVaultBound(vault);
     const selection = unwrap(await vault.selectSource());
     if (selection.canceled) return null;
     const { sourceToken, displayName, bytes } = unwrap(selection);
     const file = await readFile(vault, { sourceToken }, displayName, bytes);
-    const { title, author, format, chapters } = await parseBookFile(file);
-    const parse = deepToRaw({ title, author, format, chapters });
-    let receipt = unwrap(await vault.import({ sourceToken, intent: 'open', parse }));
+    const { title, author, format, chapters, coverImage } = await parseBookFile(file);
+    const parse = deepToRaw({ title, author, format, chapters, cover: decodeCoverPayload(coverImage) });
+    let receipt = await trackCommit(async () => unwrap(await vault.import({ sourceToken, intent: 'open', parse })));
     if (receipt.result === 'conflict') {
         const { confirmationId, targetVersionId, targetTitle, newSourceSha256 } = receipt;
         const decision = await confirm(`金库已有同名同格式书籍《${targetTitle}》，要覆盖原书吗？`) ? 'confirm' : 'cancel';
-        receipt = unwrap(await vault.confirmOverwrite({
+        const confirmOverwrite = async () => unwrap(await vault.confirmOverwrite({
             confirmationId, decision, expectedTargetVersionId: targetVersionId, expectedNewSourceSha256: newSourceSha256,
         }));
+        receipt = await (decision === 'cancel' ? confirmOverwrite() : trackCommit(confirmOverwrite));
         if (decision === 'cancel' && receipt.result === 'cancelled') return null;
     }
     if (!['imported', 'already-exists', 'replaced'].includes(receipt.result)) {

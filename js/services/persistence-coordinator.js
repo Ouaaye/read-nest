@@ -80,7 +80,10 @@ export function createPersistenceCoordinator(context = {}) {
   const pendingShelfDeletions = new Set();
   let lifecycleBound = false;
 
-  /** 桌面由 Main 提交，不重复派发网页镜像，也不把绑定视为写入成功。 */
+  /**
+   * 桌面由 Main 提交，不重复派发网页镜像，也不把绑定视为写入成功。
+   * 本地保存胶囊的状态由 Main 提交回执经 `reportVaultCommit` 回灌，不用网页镜像结果冒充。
+   */
   function mirrorBook(book) {
     if (usesDesktopVault) return;
     if (!book?.id || typeof vaultAdapter?.saveBookMeta !== 'function') return;
@@ -108,6 +111,23 @@ export function createPersistenceCoordinator(context = {}) {
     } catch (error) {
       console.warn('[persistence] 书架索引镜像写入失败', error);
     }
+  }
+
+  /**
+   * 跟踪桌面金库 Main 命令，原回执及异常继续交给调用方处理。
+   *
+   * @param {Function} task 返回 Main 回执的命令。
+   * @returns {Promise<Object>} Main 原回执。
+   */
+  async function reportVaultCommit(task) {
+    const result = Promise.resolve().then(task);
+    if (usesDesktopVault) {
+      await backupStatusController.trackVaultCommit(result.then(receipt => {
+        const kind = receipt?.result;
+        return ['already-exists', 'conflict', 'cancelled'].includes(kind) ? null : receipt;
+      }));
+    }
+    return result;
   }
 
   /**
@@ -343,6 +363,7 @@ export function createPersistenceCoordinator(context = {}) {
     allowShelfShrink,
     mirrorOriginalFile,
     rehydratePendingBooks,
+    reportVaultCommit,
     backupStatus: backupStatusController.viewModel,
     focusLocalWorkspaceCard: backupStatusController.focusLocalWorkspaceCard,
   };

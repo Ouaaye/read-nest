@@ -27,6 +27,14 @@ const LABELS = Object.freeze({
     [BACKUP_STATES.ERROR]: '备份写入失败',
 });
 
+const DESKTOP_LABELS = Object.freeze({
+    [BACKUP_STATES.UNBOUND]: '未绑定',
+    [BACKUP_STATES.IDLE]: '等待保存',
+    [BACKUP_STATES.WRITING]: '保存中',
+    [BACKUP_STATES.OK]: '已保存',
+    [BACKUP_STATES.ERROR]: '保存失败',
+});
+
 const TONES = Object.freeze({
     [BACKUP_STATES.UNBOUND]: 'neutral',
     [BACKUP_STATES.IDLE]: 'idle',
@@ -84,7 +92,8 @@ export function createBackupStatusController(options = {}) {
         ? options.nextTick
         : fn => Promise.resolve().then(fn);
     const documentRef = options.documentRef || null;
-    const desktopWindow = globalThis.readnestDesktop?.vault ? documentRef?.defaultView ?? globalThis.window : null;
+    const usesDesktopVault = typeof globalThis.readnestDesktop?.vault?.status === 'function';
+    const desktopWindow = usesDesktopVault ? documentRef?.defaultView ?? globalThis.window : null;
     let bindingRequest = 0;
     const now = typeof options.now === 'function' ? options.now : () => Date.now();
 
@@ -95,6 +104,9 @@ export function createBackupStatusController(options = {}) {
 
     let sequence = 0;
     let resolutionToken = 0;
+    let vaultId = null;
+    // 桌面金库最近一次已知 revision；只有真正前进的提交才能宣布「已保存」。
+    let lastVaultRevision = 0;
     const pending = new Set();
     const outcomes = new Map();
 
@@ -109,10 +121,10 @@ export function createBackupStatusController(options = {}) {
         const time = stateValue === BACKUP_STATES.OK ? formatBackupTime(timestamp) : '';
         const title = stateValue === BACKUP_STATES.OK && time
             ? `最近写入本地成功：${time}`
-            : TITLES[stateValue] || TITLES[BACKUP_STATES.UNBOUND];
+            : usesDesktopVault ? `本地保存 · ${DESKTOP_LABELS[stateValue]}` : TITLES[stateValue];
         return {
             state: stateValue,
-            label: LABELS[stateValue] || LABELS[BACKUP_STATES.UNBOUND],
+            label: (usesDesktopVault ? DESKTOP_LABELS : LABELS)[stateValue],
             title,
             tone: TONES[stateValue] || TONES[BACKUP_STATES.UNBOUND],
             busy: stateValue === BACKUP_STATES.WRITING,
@@ -160,8 +172,19 @@ export function createBackupStatusController(options = {}) {
      */
     async function refreshBinding() {
         const request = ++bindingRequest;
-        const hasHandle = Boolean(await readHandle());
+        const handle = await readHandle();
+        const hasHandle = Boolean(handle);
         if (request !== bindingRequest) return;
+        if (usesDesktopVault && vaultId !== (handle?.vaultId ?? null)) {
+            vaultId = handle?.vaultId ?? null;
+            lastVaultRevision = 0;
+            lastSuccessAt.value = 0;
+            outcomes.clear();
+            if (pending.size === 0) setStatus(hasHandle ? BACKUP_STATES.IDLE : BACKUP_STATES.UNBOUND);
+        }
+        if (handle && typeof handle === 'object' && Number.isSafeInteger(handle.revision) && pending.size === 0) {
+            lastVaultRevision = Math.max(lastVaultRevision, handle.revision);
+        }
         const wasBound = bound.value;
         bound.value = hasHandle;
         if (pending.size > 0 || status.value === BACKUP_STATES.WRITING) return;
@@ -211,6 +234,45 @@ export function createBackupStatusController(options = {}) {
     }
 
     /**
+     * 登记一次桌面金库提交；只有回执 revision 前进才宣布保存成功。
+     * revision 未前进（`already-exists` 等无写入结果）只回到绑定后的待命态，不误报 ok。
+     *
+     * @param {Function|Promise} task 返回提交回执 `{ revision }` 的函数或现成 Promise。
+     * @returns {Promise<Object>} 归一化结果（永不 reject）。
+     */
+    function trackVaultCommit(task) {
+        const id = ++sequence;
+        const trackedVaultId = vaultId;
+        resolutionToken += 1;
+        pending.add(id);
+        setStatus(BACKUP_STATES.WRITING);
+        const run = Promise.resolve().then(() => (typeof task === 'function' ? task() : task));
+        return run.then(
+            value => settleVault(id, trackedVaultId === vaultId ? value : null),
+            error => trackedVaultId === vaultId
+                ? settle(id, { ok: false, rejected: true, mirrorFailure: false, error })
+                : settleVault(id, null),
+        );
+    }
+
+    /**
+     * 结算桌面提交：revision 前进才走真实成功；未前进时如实回到待命态。
+     *
+     * @param {number} id 派发序号。
+     * @param {Object} value 提交回执。
+     * @returns {Promise<Object>} 带当前状态的结果快照。
+     */
+    async function settleVault(id, value) {
+        const revision = value?.revision;
+        if (Number.isSafeInteger(revision) && revision > lastVaultRevision) {
+            lastVaultRevision = revision;
+            return settle(id, { ok: true, rejected: false, mirrorFailure: false, revision });
+        }
+        await settle(id, { ok: true, rejected: false, mirrorFailure: false, skipped: true });
+        return { ok: true, skipped: true, state: status.value };
+    }
+
+    /**
      * 结算单次派发；只有 pending 清空后才按最新派发序号收敛状态。
      *
      * @param {number} id 派发序号。
@@ -219,8 +281,8 @@ export function createBackupStatusController(options = {}) {
      */
     async function settle(id, outcome) {
         pending.delete(id);
-        outcomes.set(id, outcome);
-        if (outcome.ok) {
+        if (!outcome.skipped) outcomes.set(id, outcome);
+        if (outcome.ok && !outcome.skipped) {
             const stamp = Number(now());
             if (Number.isFinite(stamp) && stamp > 0) {
                 lastSuccessAt.value = Math.max(lastSuccessAt.value, stamp);
@@ -231,12 +293,17 @@ export function createBackupStatusController(options = {}) {
             return { ...outcome, state: status.value };
         }
 
-        const latest = outcomes.get(sequence) || outcome;
-        for (const key of [...outcomes.keys()]) {
-            if (key !== sequence) outcomes.delete(key);
-        }
+        let latestId = 0;
+        for (const key of outcomes.keys()) latestId = Math.max(latestId, key);
+        const latest = outcomes.get(latestId) || outcome;
+        outcomes.clear();
+        if (latestId) outcomes.set(latestId, latest);
         const token = ++resolutionToken;
 
+        if (latest.skipped) {
+            setStatus(bound.value ? BACKUP_STATES.IDLE : BACKUP_STATES.UNBOUND);
+            return { ...latest, state: status.value };
+        }
         if (latest.ok) {
             setStatus(BACKUP_STATES.OK);
             return { ...latest, state: status.value };
@@ -298,6 +365,7 @@ export function createBackupStatusController(options = {}) {
     return {
         viewModel,
         track,
+        trackVaultCommit,
         refreshBinding,
         focusLocalWorkspaceCard,
         ready,

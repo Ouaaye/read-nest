@@ -25,8 +25,8 @@ export const bookshelfTemplate = /* html */ `\
                 @click="setShelfTheme(state.shelfTheme === 'theme-shelf-dark' ? 'theme-shelf-light' : 'theme-shelf-dark')">
           {{ state.shelfTheme === 'theme-shelf-dark' ? '☀️' : '🌙' }}</button>
         <div class="flex flex-wrap items-center gap-2" data-testid="shelf-sync-status-group">
-          <p class="sr-only" role="status" aria-atomic="true">Git 状态：{{ syncStatus.label }}；本地备份状态：{{ backupStatus.label }}</p>
-          <button type="button" class="wr-sync-pill wr-status-pill" data-testid="shelf-sync-pill"
+          <p class="sr-only" role="status" aria-atomic="true"><template v-if="!isDesktopRuntime">Git 状态：{{ syncStatus.label }}；</template>本地备份状态：{{ backupStatus.label }}</p>
+          <button v-if="!isDesktopRuntime" type="button" class="wr-sync-pill wr-status-pill" data-testid="shelf-sync-pill"
                   :title="syncStatus.title" :aria-label="syncStatus.label + '。' + syncStatus.title"
                   :disabled="syncStatus.tone === 'syncing'" :aria-busy="syncStatus.tone === 'syncing'"
                   :data-tone="syncStatus.tone" @click="handleSyncStatusClick">
