@@ -420,19 +420,17 @@ export function createDictController(context = {}) {
   /**
    * 判断 Profile 是否具备完整可用的连接信息。
    * @param {Object|null|undefined} profile 待检查的参与模型。
-   * @returns {boolean} Key、地址与模型名均非空时为 true。
+   * @returns {boolean} 地址与模型名非空即可，兼容免密网关。
    */
   function isUsableAIProfile(profile) {
     return Boolean(profile
-      && String(profile.apiKey || '').trim()
       && String(profile.baseUrl || '').trim()
       && String(profile.model || '').trim());
   }
 
   /**
    * 解析当前激活的伴读模型，供 follow 通道与自定义引擎的运行时回退共用。
-   * 当前会话绑定的模型缺少 Key/地址/模型名时，按「默认模型 → 其余可用模型」回退，
-   * 避免历史会话把 follow 通道锁死在无 Key 的旧 Profile 上。
+   * 缺地址或模型名时按「默认模型 → 其余可用模型」回退。
    * 配置不完整时返回稳定原因键，但不抛出，避免阻断自定义通道本身。
    *
    * @returns {{modelConfig: Object|null, modelId: string, reason: string, fallbackKey: string}}
@@ -457,19 +455,11 @@ export function createDictController(context = {}) {
     }
     const modelConfig = {
       provider: DICT_CUSTOM_PROVIDERS.OPENAI,
-      apiKey: String(profile.apiKey || '').trim(),
+      apiKey: profile.apiKey ?? '',
       baseUrl: String(profile.baseUrl || '').trim(),
       model: String(profile.model || '').trim(),
     };
     const profileKey = String(profile.id || 'default');
-    if (!modelConfig.apiKey) {
-      return {
-        modelConfig: null,
-        modelId: '',
-        reason: '伴读模型缺少有效 API Key，已切换为免费通道',
-        fallbackKey: `${profileKey}:api-key-missing`,
-      };
-    }
     if (!modelConfig.baseUrl) {
       return {
         modelConfig: null,
@@ -555,9 +545,6 @@ export function createDictController(context = {}) {
         baseUrl: config.customBaseUrl,
         model: config.customModel,
       };
-      if (!modelConfig.apiKey) {
-        return freeFallback('自定义查词 API 通道缺少有效 API Key，已切换为免费通道', 'custom:api-key-missing');
-      }
       if (!modelConfig.baseUrl) {
         return freeFallback('自定义查词 API 通道缺少 API 地址，已切换为免费通道', 'custom:base-url-missing');
       }
@@ -1296,9 +1283,9 @@ export async function __testDictControllerSuite() {
     },
     aiProfiles: [{
       id: 'p1',
-      name: '缺 Key 模型',
+      name: '缺地址模型',
       apiKey: '',
-      baseUrl: 'https://example.invalid/v1',
+      baseUrl: '',
       model: 'test-model',
     }],
   });
@@ -1307,9 +1294,9 @@ export async function __testDictControllerSuite() {
   assert(
     fallback.engineType === 'free'
     && fallback.channel === 'free'
-    && fallback.fallbackKey === 'p1:api-key-missing'
-    && fallback.fallbackReason.includes('API Key'),
-    'AI 模型缺 Key 时必须降级免费通道并返回稳定原因键',
+    && fallback.fallbackKey === 'p1:base-url-missing'
+    && fallback.fallbackReason.includes('API 地址'),
+    'AI 缺地址必须降级并返回稳定原因键',
   );
 
   const customState = makeState({
@@ -1337,9 +1324,9 @@ export async function __testDictControllerSuite() {
     }),
   })).getEffectiveDictModel();
   assert(
-    customMissingKey.engineType === 'free'
-    && customMissingKey.fallbackKey === 'custom:api-key-missing',
-    '独立查词通道缺 Key 时必须独立降级并返回专属原因键',
+    customMissingKey.engineType === 'ai' && customMissingKey.channel === 'custom'
+    && customMissingKey.modelConfig?.apiKey === '',
+    '自定义兼容通道允许免密',
   );
 
   const deepLProfile = {

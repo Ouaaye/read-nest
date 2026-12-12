@@ -777,12 +777,7 @@ async function lookupWithAI(
     if (normalizeCustomProvider(config?.provider) === 'deepl') {
         return lookupWithDeepL(query, options, fetcher);
     }
-    if (
-        !config
-        || !cleanText(config.apiKey)
-        || !cleanText(config.baseUrl)
-        || !cleanText(config.model)
-    ) {
+    if (!hasUsableModelConfig(config)) {
         throw new Error('AI 查词模型配置不完整');
     }
 
@@ -1162,11 +1157,7 @@ function hasUsableModelConfig(config) {
     if (normalizeCustomProvider(config.provider) === 'deepl') {
         return Boolean(cleanText(config.apiKey || config.deeplApiKey));
     }
-    return Boolean(
-        cleanText(config.apiKey)
-        && cleanText(config.baseUrl)
-        && cleanText(config.model)
-    );
+    return Boolean(cleanText(config.baseUrl) && cleanText(config.model));
 }
 
 /**

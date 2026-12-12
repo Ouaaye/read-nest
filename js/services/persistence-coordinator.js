@@ -38,6 +38,7 @@ export function createPersistenceCoordinator(context = {}) {
   const showToast = typeof context.showToast === 'function' ? context.showToast : () => {};
   const deepToRaw = typeof context.deepToRaw === 'function' ? context.deepToRaw : value => value;
   const vaultAdapter = context.fsAdapter || fsAdapter;
+  const usesDesktopVault = typeof globalThis.readnestDesktop?.vault?.status === 'function';
   const windowObj = context.windowObj || globalThis.window || globalThis;
   const documentRef = context.document || windowObj?.document || globalThis.document;
   const syncOrchestrator = context.syncOrchestrator || null;
@@ -79,8 +80,9 @@ export function createPersistenceCoordinator(context = {}) {
   const pendingShelfDeletions = new Set();
   let lifecycleBound = false;
 
-  /** 本地工作区镜像：未绑定目录时适配器会静默返回 false。 */
+  /** 桌面由 Main 提交，不重复派发网页镜像，也不把绑定视为写入成功。 */
   function mirrorBook(book) {
+    if (usesDesktopVault) return;
     if (!book?.id || typeof vaultAdapter?.saveBookMeta !== 'function') return;
     try {
       backupStatusController.track(() => vaultAdapter.saveBookMeta(book.id, book)).then(result => {
@@ -92,6 +94,7 @@ export function createPersistenceCoordinator(context = {}) {
   }
 
   function mirrorShelf(books) {
+    if (usesDesktopVault) return;
     if (typeof vaultAdapter?.saveShelfIndex !== 'function') return;
     const deletedIds = [...pendingShelfDeletions];
     const options = deletedIds.length ? { allowShrink: true, deletedIds } : undefined;
@@ -114,6 +117,7 @@ export function createPersistenceCoordinator(context = {}) {
    * @param {string[]} ids 已成功删除的书籍 ID。
    */
   function allowShelfShrink(ids) {
+    if (usesDesktopVault) return;
     for (const id of Array.isArray(ids) ? ids : []) {
       const normalized = String(id ?? '').trim();
       if (normalized) pendingShelfDeletions.add(normalized);
@@ -128,6 +132,7 @@ export function createPersistenceCoordinator(context = {}) {
    * @returns {Promise<boolean>} 是否成功落盘（异常一律降级为 warning）。
    */
   function mirrorOriginalFile(bookId, file) {
+    if (usesDesktopVault) return Promise.resolve(false);
     const task = mirrorOriginalFileToVault(bookId, file, vaultAdapter);
     backupStatusController.track(task);
     return task;
