@@ -3,7 +3,7 @@
  * @description ReadNest 桌面壳主进程入口（阶段 1）：单实例锁、私有应用资料路径、
  * `app://readnest/` 协议、安全策略、窄 IPC 与主窗口的装配。本文件只装配，不含业务逻辑。
  *
- * 输入：进程启动参数与环境变量（`%LOCALAPPDATA%`）。
+ * 输入：进程启动参数（含固定 `--bridge-wake`）与环境变量（`%LOCALAPPDATA%`）。
  * 输出：一个 Electron 应用与唯一主窗口。
  * 副作用：覆盖 `userData` 路径、注册协议与 IPC、在 `whenReady` 后主动创建应用资料目录骨架与主窗口。
  * 边界：不安装依赖、不读写金库、不打开外部导航；`%LOCALAPPDATA%` 无法解析时直接失败退出。
@@ -46,6 +46,7 @@ const { registerExportIpcHandlers } = require('./export/export-ipc.cjs');
 const { resolveBridgeRoot } = require('./bridge/bridge-paths.cjs');
 const { createBridgeMailbox } = require('./bridge/bridge-mailbox.cjs');
 const { registerBridgeIpcHandlers } = require('./bridge/bridge-ipc.cjs');
+const { hasBridgeWakeFlag, createBridgeRunner, createBridgeWakeController } = require('./bridge/bridge-runner.cjs');
 const { createLauncherBindingStore } = require('./launcher/launcher-store.cjs');
 const { createLauncherFlow } = require('./launcher/launcher-flow.cjs');
 const { createHealthProbe } = require('./launcher/launcher-probe.cjs');
@@ -128,6 +129,12 @@ let appDataRoot = null;
 /** @type {boolean} 退出清理是否已开始；防止 before-quit 重入。 */
 let shutdownComplete = false;
 
+/** @type {Object|null} 信箱唤醒控制器；冷启动与 second-instance 共用的幂等入口。 */
+let bridgeWakeController = null;
+
+/** @type {string|null} 装配完成前到达的唤醒来源；装配后按同一入口补跑一次。 */
+let bridgeWakePending = hasBridgeWakeFlag(process.argv) ? 'cold-start' : null;
+
 registerAppSchemePrivileges(protocol);
 
 try {
@@ -152,6 +159,19 @@ function getRuntimeInfo() {
         storageKeys: [...memoryStore.allowedKeys],
         vault: vaultStore.status(),
     };
+}
+
+/**
+ * 幂等唤醒入口：冷启动与 second-instance 都收敛到这里。
+ * 信箱装配完成前只登记待办；装配完成后立即补扫一遍。
+ * @param {string} source 触发来源，仅用于日志与报告。
+ * @returns {Promise<Object>} 唤醒结果；未装配时返回 pending，不触碰磁盘。
+ */
+function wakeBridge(source) {
+    bridgeWakePending = source;
+    if (!bridgeWakeController) return Promise.resolve({ state: 'pending', source });
+    bridgeWakePending = null;
+    return bridgeWakeController.wake(source);
 }
 
 /**
@@ -279,6 +299,13 @@ async function startDesktopShell() {
         getMainWindow: () => mainWindow,
         services: { mailbox: bridgeMailbox },
     });
+    const bridgeRunner = createBridgeRunner({ mailbox: bridgeMailbox });
+    bridgeWakeController = createBridgeWakeController({ mailbox: bridgeMailbox, runner: bridgeRunner });
+    if (bridgeWakePending) {
+        void wakeBridge(bridgeWakePending).catch((error) => {
+            console.error(`[desktop] bridge 冷启动唤醒失败：${error?.code || error?.message || error}`);
+        });
+    }
 
     // 书架快捷入口：只认用户显式选定的 `.exe`；探测固定 `127.0.0.1:8752/api/health`，
     // 系统浏览器只在身份与就绪契约全符合后由流程层打开；本入口不读金库、不写阅读数据。
@@ -322,7 +349,12 @@ async function startDesktopShell() {
 if (!app.requestSingleInstanceLock()) {
     app.quit();
 } else {
-    app.on('second-instance', () => {
+    app.on('second-instance', (_event, argv) => {
+        if (hasBridgeWakeFlag(argv)) {
+            wakeBridge('second-instance').catch((error) => {
+                console.error(`[desktop] bridge 唤醒失败：${error?.code || error?.message || error}`);
+            });
+        }
         if (!mainWindow) return;
         if (mainWindow.isMinimized()) mainWindow.restore();
         mainWindow.focus();

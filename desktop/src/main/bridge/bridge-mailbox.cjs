@@ -65,6 +65,9 @@ function createBridgeMailbox({
     /** 同一 requestId 的串行队列；保证认领与回执发布不交错。 */
     const chains = new Map();
 
+    /** 最近一次 `ensureLayout()` 的 fail-closed 原因；成功后清空。 */
+    let layoutFailure = null;
+
     /**
      * @param {string} key 串行键。
      * @param {() => (Promise<unknown>|unknown)} task 任务。
@@ -106,6 +109,7 @@ function createBridgeMailbox({
      * @returns {{state: string, code?: string, message?: string, pendingRequests?: number, results?: number}} 只读状态。
      */
     function status() {
+        if (layoutFailure) return { state: 'rejected', code: layoutFailure.code, message: layoutFailure.message };
         if (!vaultFs.pathExists(paths.root)) return { state: 'absent' };
         const aclCheck = verifyPrivateAcl({ root: paths.root, fs, readAcl, currentUser });
         if (!aclCheck.ok) return { state: 'rejected', code: aclCheck.code, message: aclCheck.message };
@@ -126,20 +130,29 @@ function createBridgeMailbox({
      * @throws {Error} ACL 被拒或不可验证时抛对应稳定码。
      */
     function ensureLayout() {
-        const probe = existingAncestor();
-        if (!probe) {
-            throw createBridgeError(BRIDGE_ERROR_CODES.MAILBOX_LAYOUT_REJECTED, '找不到可校验的祖先目录，拒绝建立信箱。');
+        try {
+            const probe = existingAncestor();
+            if (!probe) {
+                throw createBridgeError(BRIDGE_ERROR_CODES.MAILBOX_LAYOUT_REJECTED, '找不到可校验的祖先目录，拒绝建立信箱。');
+            }
+            const before = verifyPrivateAcl({ root: probe, fs, readAcl, currentUser });
+            if (!before.ok) throw createBridgeError(before.code, before.message);
+
+            vaultFs.ensureDir(paths.root);
+            vaultFs.ensureDir(paths.requestsDir);
+            vaultFs.ensureDir(paths.resultsDir);
+
+            const after = verifyPrivateAcl({ root: paths.root, fs, readAcl, currentUser });
+            if (!after.ok) throw createBridgeError(after.code, after.message);
+            layoutFailure = null;
+            return paths;
+        } catch (error) {
+            layoutFailure = {
+                code: typeof error?.code === 'string' ? error.code : BRIDGE_ERROR_CODES.MAILBOX_NOT_READY,
+                message: error?.message || '信箱布局建立失败。',
+            };
+            throw error;
         }
-        const before = verifyPrivateAcl({ root: probe, fs, readAcl, currentUser });
-        if (!before.ok) throw createBridgeError(before.code, before.message);
-
-        vaultFs.ensureDir(paths.root);
-        vaultFs.ensureDir(paths.requestsDir);
-        vaultFs.ensureDir(paths.resultsDir);
-
-        const after = verifyPrivateAcl({ root: paths.root, fs, readAcl, currentUser });
-        if (!after.ok) throw createBridgeError(after.code, after.message);
-        return paths;
     }
 
     /**
