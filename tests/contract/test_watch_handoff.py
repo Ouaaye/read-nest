@@ -1086,8 +1086,9 @@ class ModelTierGateTests(unittest.TestCase):
         tiers = policy["tiers"]
         self.assertEqual(tiers[0]["name"], "flash")
         self.assertTrue(tiers[0].get("default"))
-        self.assertEqual(tiers[0]["models"], ["group/auto-developer", FLASH, "MiniMax-M4"],
-                         "ReadNest 定盘：默认档组键在前；12-09 临时增 free 时段施工键 MiniMax-M4")
+        self.assertEqual(tiers[0]["models"], ["group/auto-developer", FLASH, "MiniMax-M4", "codex-gpt/gpt-6.3-astra"],
+                         "ReadNest 定盘：默认档组键在前；12-09 临时增 free 时段施工键 MiniMax-M4；"
+                         "12-12 User 授权增试水键 codex-gpt/gpt-6.3-astra（30 美金上限，异常即回滚组键）")
         self.assertEqual([tier["name"] for tier in tiers], ["flash", "sol"],
                          "12-09 User 定盘：Gemini 退役后 gemini 档整档删除，sol 为唯一升档/攻坚档")
         keys = [key for tier in tiers for key in tier["models"]]
