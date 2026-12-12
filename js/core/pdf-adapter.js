@@ -34,6 +34,7 @@
  */
 
 import { MORANDI_COLORS, READER_THEMES } from '../config/themes.js';
+import { bindReaderBodyEvents } from './foliate-adapter.js';
 
 const PDF_HIGHLIGHT_TOKEN_BY_COLOR = new Map(
     Object.entries(MORANDI_COLORS).map(([name, token]) => [
@@ -258,6 +259,10 @@ export class PdfAdapter {
         root.style.cssText = 'position:relative;width:100%;height:100%;overflow:auto;box-sizing:border-box;';
         this.container.appendChild(root);
         this._root = root;
+        this._unbindBody = bindReaderBodyEvents(root, this.container.ownerDocument, {
+            bounds: event => event.target?.closest?.('.pdf-page-wrapper'),
+            turn: direction => direction === 'prev' ? this.prevPage() : this.nextPage(),
+        });
         root.addEventListener('mouseup', this._onMouseUp);
         root.addEventListener('scroll', this._onScroll, { passive: true });
         if (typeof ResizeObserver !== 'undefined') {
@@ -439,6 +444,7 @@ export class PdfAdapter {
         this._observer?.disconnect();
         this._cancelAllRenders();
         if (this._root) {
+            this._unbindBody?.();
             this._root.removeEventListener('mouseup', this._onMouseUp);
             this._root.removeEventListener('scroll', this._onScroll);
             this._root.remove();

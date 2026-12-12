@@ -613,7 +613,7 @@ export const readerTemplate = /* html */ `\
                 </div>
               </article>
             </div>
-            <div class="text-xs" style="color:var(--reader-text-sub)">来源：{{ state.dict.result.source }}</div>
+            <div class="text-xs" style="color:var(--reader-text-sub)">来源：{{ formatDictSource(state.dict.result) }}</div>
             <div class="flex flex-wrap items-center gap-2">
               <button class="px-2.5 py-1 rounded border text-xs" style="background:var(--reader-bg-elevated);color:var(--reader-text-main);border-color:var(--reader-border-line)" @click="askAIAboutQuery()">🤖 用 AI 深度释义</button>
             </div>

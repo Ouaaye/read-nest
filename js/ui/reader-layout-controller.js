@@ -13,6 +13,14 @@ const OUTSIDE_CLOSE_DELAY = 120;
 const TOC_SYNC_DELAY = 60;
 const noop = () => {};
 
+/** 从当前 relocate 快照判断悬浮完结入口；滚动单栏由章节底栏独立呈现。 */
+export function isFinishLocation(location, pdf, columns) {
+  if (!location) return false;
+  if (pdf) return location.numPages > 0 && location.pageNumber === location.numPages
+    && location.percent >= 99.5;
+  return columns === 2 && location.atBookEnd === true;
+}
+
 /**
  * Create an isolated reader-layout presentation controller.
  *
@@ -34,8 +42,9 @@ export function createReaderLayoutController(options = {}) {
   const clearTimer = typeof options.clearTimeout === 'function' ? options.clearTimeout : noop;
   const reducedMotionPreference = options.prefersReducedMotion;
   const showTypographyPopover = createRef(false);
+  const forwardedPointerDowns = new WeakSet();
 
-  let closeTimer = 0;
+  let cancelClose = noop;
   let tocScrollTimer = 0;
   let lastTocIndex = -1;
   let listenersBound = false;
@@ -61,8 +70,9 @@ export function createReaderLayoutController(options = {}) {
   }
 
   function clearCloseTimer() {
-    clearTimer(closeTimer);
-    closeTimer = 0;
+    const cancel = cancelClose;
+    cancelClose = noop;
+    cancel();
   }
 
   function closeTypographyPopover() {
@@ -70,22 +80,39 @@ export function createReaderLayoutController(options = {}) {
     showTypographyPopover.value = false;
   }
 
-  function scheduleCloseTypographyPopover() {
+  function scheduleCloseTypographyPopover(signal) {
+    if (disposed || signal?.aborted) return;
     clearCloseTimer();
-    closeTimer = setTimer(closeTypographyPopover, OUTSIDE_CLOSE_DELAY);
+    const cancel = () => {
+      clearTimer(timer);
+      signal?.removeEventListener('abort', clearCloseTimer);
+    };
+    const timer = setTimer(() => {
+      if (cancelClose === cancel) closeTypographyPopover();
+    }, OUTSIDE_CLOSE_DELAY);
+    cancelClose = cancel;
+    signal?.addEventListener('abort', clearCloseTimer, { once: true });
   }
 
   function bindGlobalDismissListeners() {
     if (listenersBound || !doc?.addEventListener || disposed) return;
     listenersBound = true;
     outsidePointerDownHandler = event => {
+      if (disposed || forwardedPointerDowns.delete(event)) return;
       if (showTypographyPopover.value
         && !event.target?.closest?.('[data-typography-trigger], [data-typography-popover]')) {
-        scheduleCloseTypographyPopover();
+        const bodyPress = event.type === 'readnest-body-press' ? event.detail : null;
+        if (event.type === 'readnest-body-press') {
+          event.preventDefault();
+          // PDF 正文的原生按下事件也会冒泡到宿主，保留可随正文解绑取消的关闭任务。
+          if (bodyPress?.pointerEvent) forwardedPointerDowns.add(bodyPress.pointerEvent);
+        }
+        scheduleCloseTypographyPopover(bodyPress?.signal);
       }
     };
     // Escape 统一由 keyboard-controller 路由到 modal-controller，避免 document/window 双监听双关。
     doc.addEventListener('pointerdown', outsidePointerDownHandler);
+    doc.addEventListener('readnest-body-press', outsidePointerDownHandler);
   }
 
   function toggleTypographyPopover() {
@@ -149,6 +176,7 @@ export function createReaderLayoutController(options = {}) {
     tocScrollTimer = 0;
     if (doc?.removeEventListener) {
       if (outsidePointerDownHandler) doc.removeEventListener('pointerdown', outsidePointerDownHandler);
+      if (outsidePointerDownHandler) doc.removeEventListener('readnest-body-press', outsidePointerDownHandler);
     }
     outsidePointerDownHandler = null;
     listenersBound = false;

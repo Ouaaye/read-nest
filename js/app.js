@@ -82,7 +82,7 @@ import {
   createFullscreenManager,
 } from './ui/reader-interaction-controller.js';
 import { createKeyboardController } from './ui/keyboard-controller.js';
-import { createReaderLayoutController } from './ui/reader-layout-controller.js';
+import { createReaderLayoutController, isFinishLocation } from './ui/reader-layout-controller.js';
 import {
   filterAndSortNotes,
   flattenTocTree as flattenToc,
@@ -241,14 +241,21 @@ export async function bootstrap() {
   let readerActions = null;
   let readerSessionController = null;
   let keyboardController = null;
+  const finishLocation = ref(null);
   const lifecycleManager = createReaderLifecycleManager({
     getThemeId: () => state.readerTheme,
     getThemeConfig: () => readerActions?.getThemeConfig() || { themeId: state.readerTheme },
-    onRelocate: loc => readerActions?.handleRelocate(loc),
+    onRelocate: loc => {
+      finishLocation.value = loc;
+      readerActions?.handleRelocate(loc);
+    },
     onTextSelected: data => readerNotesController.handleTextSelection(data),
     onHighlightClick: payload => readerNotesController.handleHighlightClick(payload),
     onSectionLoad: payload => bilingualController?.handleSectionLoad(payload),
-    onEngineDestroy: () => bilingualController?.reset(),
+    onEngineDestroy: () => {
+      finishLocation.value = null;
+      bilingualController?.reset();
+    },
     onFinishBook: () => readerActions?.finishCurrentBook(),
     onReadingTick: seconds => readerSessionController?.handleTick(seconds),
     onReadingSettle: seconds => readerSessionController?.settleReadingSession(seconds),
@@ -434,6 +441,7 @@ export async function bootstrap() {
   }));
   // 动作控制器与既有 BookshelfController 共享同一 Set，避免两套选择状态漂移。
   state.selectedBookIds = shelf.selectedBookIds;
+  if (globalThis.readnestDesktop) state.getShelfProjection = () => shelf.books;
 
   // ── 模板引用 ──
   const readerShell = ref(null);
@@ -566,14 +574,8 @@ export async function bootstrap() {
   });
 
   const isPdfBook = (book) => book?.engineType === ENGINE_TYPES.PDF;
-  const showPaginatedFinish = computed(() => {
-    const book = state.currentBook;
-    const pdfAtEnd = isPdfBook(book) && Number(book.progress) >= 99.5;
-    const paginatedAtEnd = Boolean(book) && !isPdfBook(book) && state.maxColumnCount === 2
-      && Number(book?.sectionCount) > 0
-      && Number(book?.currentChapter) >= Number(book?.sectionCount) - 1;
-    return state.view === 'reader' && (pdfAtEnd || paginatedAtEnd);
-  });
+  const showPaginatedFinish = computed(() => state.view === 'reader' && !!state.currentBook
+    && isFinishLocation(finishLocation.value, isPdfBook(state.currentBook), state.maxColumnCount));
   const headerProgress = computed(() => readerLayout.getHeaderProgressInfo(
     state.currentBook, state.currentBook?.progress || 0, chapterLabel(state.currentBook),
   ));

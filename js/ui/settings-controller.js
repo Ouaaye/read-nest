@@ -1661,11 +1661,11 @@ export function createSettingsActions(options) {
    */
   function resolveDesktopVaultName(status) {
     const candidates = [
+      status?.displayName,
       status?.name,
       status?.vaultName,
       status?.label,
       status?.directoryName,
-      status?.displayName,
     ];
     const name = candidates.find(value => typeof value === 'string' && value.trim());
     return name ? name.trim() : '本地金库';

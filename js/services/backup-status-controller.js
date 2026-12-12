@@ -24,7 +24,7 @@ const LABELS = Object.freeze({
     [BACKUP_STATES.IDLE]: '本地待命',
     [BACKUP_STATES.WRITING]: '本地写入中',
     [BACKUP_STATES.OK]: '本地已落盘',
-    [BACKUP_STATES.ERROR]: '本地备份失败',
+    [BACKUP_STATES.ERROR]: '备份写入失败',
 });
 
 const TONES = Object.freeze({
@@ -84,6 +84,8 @@ export function createBackupStatusController(options = {}) {
         ? options.nextTick
         : fn => Promise.resolve().then(fn);
     const documentRef = options.documentRef || null;
+    const desktopWindow = globalThis.readnestDesktop?.vault ? documentRef?.defaultView ?? globalThis.window : null;
+    let bindingRequest = 0;
     const now = typeof options.now === 'function' ? options.now : () => Date.now();
 
     const status = createRef(BACKUP_STATES.UNBOUND);
@@ -157,8 +159,10 @@ export function createBackupStatusController(options = {}) {
      * @returns {Promise<void>}
      */
     async function refreshBinding() {
-        const wasBound = bound.value;
+        const request = ++bindingRequest;
         const hasHandle = Boolean(await readHandle());
+        if (request !== bindingRequest) return;
+        const wasBound = bound.value;
         bound.value = hasHandle;
         if (pending.size > 0 || status.value === BACKUP_STATES.WRITING) return;
         if (!hasHandle) {
@@ -280,7 +284,7 @@ export function createBackupStatusController(options = {}) {
     if (createWatch) {
         try {
             stopWatch = createWatch(
-                () => Boolean(state?.settings?.vaultBound),
+                () => [Boolean(state?.settings?.vaultBound), state?.getShelfProjection?.()],
                 () => refreshBinding(),
             ) || stopWatch;
         } catch {
@@ -288,6 +292,7 @@ export function createBackupStatusController(options = {}) {
         }
     }
 
+    desktopWindow?.addEventListener?.('focus', refreshBinding);
     const ready = refreshBinding();
 
     return {
@@ -296,6 +301,10 @@ export function createBackupStatusController(options = {}) {
         refreshBinding,
         focusLocalWorkspaceCard,
         ready,
-        stop: () => stopWatch(),
+        stop() {
+            bindingRequest += 1;
+            desktopWindow?.removeEventListener?.('focus', refreshBinding);
+            stopWatch();
+        },
     };
 }

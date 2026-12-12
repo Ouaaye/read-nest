@@ -106,39 +106,38 @@ export function resolveDictTranslateDirection(query, requestedDirection = '') {
     : DICT_TRANSLATE_DIRECTIONS.TARGET_TO_ZH;
 }
 
-/** DeepL 免费/专业版来源到统一品牌徽标的映射；只保留稳定 id 与短标签。 */
-const DICT_PROVIDER_BADGES = Object.freeze({
-  'DeepL 免费版 API': 'deepl',
-  'DeepL 专业版 API': 'deepl',
-});
+const providerLabels = new Map([
+  ['DeepL 免费版 API', ['deepl', 'DeepL']],
+  ['DeepL 专业版 API', ['deepl', 'DeepL']],
+  ['dictionaryapi.dev', ['english', '免费词典·英文']],
+  ['zh.wiktionary.org', ['chinese', '免费词典·中文']],
+  ['Google Translate public endpoint', ['google', '免费翻译·Google']],
+]);
 
-/**
- * AI 通道来源的统一前缀（形如 `AI · gpt-4o`），末尾必须带分隔空格；
- * 仅紧邻 `·` 而无空格的 `AI ·model` 不算合法 AI 来源，模型名不进入徽标。
- */
-const DICT_AI_SOURCE_PREFIX = 'AI · ';
-
-/**
- * 把查词结果来源映射为轻量 Provider 徽标描述。
- *
- * 只接受最终 `state.dict.result.source` 文本：DeepL 免费/专业版统一显示
- * `DeepL`；`AI · <model>` 统一显示 `AI` 且不携带模型名；空值、非字符串、
- * 本地回退、免费词典与未知来源返回 null，由调用方隐藏徽标而非猜测品牌。
- *
- * @param {*} source 查词结果来源文本。
- * @returns {{id: 'deepl'|'ai', label: string}|null} 徽标描述；未知来源为 null。
- */
-export function resolveDictProviderBadge(source) {
+/** 从最终来源和服务生成的降级摘要派生徽标；不读配置，未知来源返回 null。 */
+export function resolveDictProviderBadge(source, result = {}) {
   if (typeof source !== 'string') return null;
   const normalized = source.trim();
-  if (!normalized) return null;
-  if (DICT_PROVIDER_BADGES[normalized] === 'deepl') {
-    return { id: 'deepl', label: 'DeepL' };
+  if (providerLabels.has(normalized)) {
+    const [id, label] = providerLabels.get(normalized);
+    return { id, label };
   }
-  if (source.trimStart().startsWith(DICT_AI_SOURCE_PREFIX)) {
-    return { id: 'ai', label: 'AI' };
+  if (source.trimStart().startsWith('AI · ')) {
+    const model = normalized.slice(5).trim();
+    const safe = /^[\p{L}\p{N}._/:@+-]+$/u.test(model) && !/:\/\/|^sk[-_]/iu.test(model);
+    return { id: 'ai', label: safe ? `AI · ${model}` : 'AI' };
+  }
+  if (normalized === 'local-fallback') {
+    const detail = result.failedChannels?.join('；');
+    const reason = result.reason ? `·${result.reason}` : '';
+    return { id: 'local', label: `本地降级${reason}${detail ? `（${detail}）` : ''}` };
   }
   return null;
+}
+
+/** 将最终结果映射为来源行纯文本；未知来源不透传任意文本。 */
+export function formatDictSource(result) {
+  return resolveDictProviderBadge(result?.source, result)?.label ?? '未知来源';
 }
 
 /** 无 Vue 运行时（纯内存自测）下的只读 computed 替身。 */
@@ -307,7 +306,7 @@ export function createDictController(context = {}) {
 
   /** 结果区 Provider 徽标：只读取最终结果来源，未知来源保持 null。 */
   const dictProviderBadge = vueComputed(() => (
-    resolveDictProviderBadge(state.dict?.result?.source)
+    resolveDictProviderBadge(state.dict?.result?.source, state.dict?.result)
   ));
 
   function clearFallbackNotices() {
@@ -1197,6 +1196,7 @@ export function createDictController(context = {}) {
     dictTranslateDirection,
     dictViewToggleLabel,
     dictProviderBadge,
+    formatDictSource,
     dictCustomModelOptions,
 
     // 查词配置与通道

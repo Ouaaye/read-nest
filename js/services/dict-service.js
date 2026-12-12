@@ -26,6 +26,8 @@ export { normalizeSentencePairs };
  * @property {string} source
  * @property {boolean} [fallbackFromAI]
  * @property {string} [fallbackReason]
+ * @property {string} [reason] 本地降级原因。
+ * @property {string[]} [failedChannels] 按尝试顺序记录通道与失败类别。
  */
 
 const DEFAULT_TIMEOUT = 8000;
@@ -357,13 +359,23 @@ export function detectQueryType(text) {
  * @param {string} message 降级提示。
  * @returns {DictResult} 统一降级结果。
  */
-function fallback(query, message) {
+function fallback(query, message, reason = '输入不合法', channel = '') {
     return {
         query,
         type: 'fallback',
         definitions: [{ meaning: message }],
         source: 'local-fallback',
+        reason,
+        failedChannels: channel ? [`${channel}：${reason}`] : [],
     };
+}
+
+function failureCategory(error) {
+    const status = /HTTP\s+(\d{3})/iu.exec(error?.message)?.[1] || error?.status;
+    if (/^\d{3}$/u.test(status)) return `HTTP ${status}`;
+    if (error?.name === 'TimeoutError' || /超时|timeout/iu.test(error?.message)) return '超时';
+    if (error instanceof SyntaxError) return '响应解析失败';
+    return error instanceof TypeError || /network|fetch|网络/iu.test(error?.message) ? '网络失败' : '请求失败';
 }
 
 /** 构造与 fetch 一致的 AbortError，供调用方区分主动中止与网络失败。 */
@@ -1076,6 +1088,7 @@ async function lookupPublicWithFetch(text, options, fetcher) {
     const externalSignal = options?.signal;
     const abortFromExternal = () => controller.abort();
     let timer;
+    let channel = '免费翻译·Google';
 
     try {
         if (externalSignal) {
@@ -1117,9 +1130,12 @@ async function lookupPublicWithFetch(text, options, fetcher) {
             return fallback(
                 query,
                 '免费通道暂不支持较长源文的词典释义；可切换到“译文”查看翻译，或切换到 AI 查词通道。',
+                '通道不支持', '免费词典',
             );
         }
 
+        if (handler === lookupEnglish) channel = '免费词典·英文';
+        if (handler === lookupChinese) channel = '免费词典·中文';
         return await Promise.race([
             handler === translate
                 ? translate(query, controller.signal, fetcher, options?.targetLang, options?.direction)
@@ -1131,6 +1147,7 @@ async function lookupPublicWithFetch(text, options, fetcher) {
         return fallback(
             query,
             '暂时无法获取在线释义或翻译，请稍后重试，或使用 AI 伴读进行深度释义。',
+            controller.signal.aborted ? '超时' : failureCategory(error), channel,
         );
     } finally {
         clearTimeout(timer);
@@ -1187,11 +1204,13 @@ async function lookupWithFetch(text, options, fetcher, aiLookup = null) {
         const fallbackTarget = customChannel
             ? normalizeFallbackTarget(options?.fallbackTarget)
             : 'free';
-        const customReason = cleanText(error?.message) || '自定义查词引擎暂不可用';
+        const customReason = failureCategory(error);
+        const provider = options?.modelConfig?.provider === 'deepl' ? 'DeepL' : 'AI';
+        const failedChannels = [`${provider}：${customReason}`];
 
         // 用户显式选择“不回退”时保留原始错误与 DeepL/OpenAI 状态码。
         if (customChannel && fallbackTarget === 'none') {
-            console.warn('[dict-service] 自定义查词失败，按配置不回退', error);
+            console.warn('[dict-service] 自定义查词失败，按配置不回退', customReason);
             throw error;
         }
 
@@ -1214,6 +1233,7 @@ async function lookupWithFetch(text, options, fetcher, aiLookup = null) {
                     });
                     return {
                         ...followResult,
+                        failedChannels,
                         fallbackFromAI: true,
                         fallbackReason: `自定义查词引擎不可用（${customReason}），已回退伴读模型`,
                     };
@@ -1221,17 +1241,16 @@ async function lookupWithFetch(text, options, fetcher, aiLookup = null) {
                     if (options?.signal?.aborted || followError?.name === 'AbortError') {
                         throw followError;
                     }
-                    followFailureReason = cleanText(followError?.message)
-                        || '伴读模型暂不可用';
+                    followFailureReason = failureCategory(followError);
                     console.warn(
                         '[dict-service] 伴读回退失败，继续降级免费通道',
-                        followError,
+                        followFailureReason,
                     );
                 }
             }
         }
 
-        console.warn('[dict-service] AI 查词失败，降级免费通道', error);
+        console.warn('[dict-service] AI 查词失败，降级免费通道', customReason);
         const result = await lookupPublicWithFetch(text, options, fetcher);
         const reasonParts = [
             customChannel
@@ -1239,6 +1258,7 @@ async function lookupWithFetch(text, options, fetcher, aiLookup = null) {
                 : 'AI 查词暂不可用',
         ];
         if (followFailureReason) {
+            failedChannels.push(`伴读：${followFailureReason}`);
             reasonParts.push(`伴读回退失败：${followFailureReason}`);
         }
         reasonParts.push(
@@ -1249,6 +1269,7 @@ async function lookupWithFetch(text, options, fetcher, aiLookup = null) {
         return {
             ...result,
             fallbackFromAI: true,
+            failedChannels: [...failedChannels, ...(result.failedChannels || [])],
             fallbackReason: reasonParts.join('；'),
         };
     }
@@ -1564,7 +1585,7 @@ export async function __testDictServiceSuite() {
     );
     assert(
         deepLSuccess.translatedText === '你好，世界。'
-        && deepLSuccess.source === 'DeepL 免费版 API',
+        && deepLSuccess.source === 'DeepL 免费版 API' && !deepLSuccess.reason,
         'DeepL 译文必须映射为统一词典结果',
     );
 
@@ -1689,13 +1710,14 @@ export async function __testDictServiceSuite() {
                 query,
                 type: 'word-en',
                 definitions: [{ meaning: '伴读模型结果' }],
-                source: 'follow-model',
+                source: `AI · ${options.modelConfig.model}`,
             };
         },
     );
     assert(
         followPolicyCalls === 2
-        && followPolicyResult.source === 'follow-model'
+        && followPolicyResult.source === `AI · ${followModelConfig.model}`
+        && followPolicyResult.failedChannels.length === 1
         && followPolicyResult.fallbackFromAI === true
         && followPolicyResult.fallbackReason.includes('已回退伴读模型'),
         'fallbackTarget=follow 时必须无缝复用伴读模型',
@@ -1721,6 +1743,7 @@ export async function __testDictServiceSuite() {
     assert(
         freePolicyCalls === 1
         && freePolicyResult.source === 'dictionaryapi.dev'
+        && freePolicyResult.failedChannels.length === 1
         && freePolicyResult.fallbackReason.includes('已切换到免费通道'),
         'fallbackTarget=free 时必须调度免费查词链路',
     );
@@ -1894,7 +1917,7 @@ export async function __testDictServiceSuite() {
             translatedText: '',
         }), { push: messages => { capturedMessages = messages; } }),
     );
-    assert(aiResult.source === 'AI · dict-model', 'AI 字段映射应保留实际模型名');
+    assert(aiResult.source === 'AI · dict-model' && !aiResult.reason, 'AI 字段映射应保留实际模型名');
     assert(aiResult.definitions[0]?.meaning === '银行', 'AI 释义映射失败');
     const systemPrompt = String(capturedMessages?.[0]?.content || '');
     assert(systemPrompt.includes('不可信的用户阅读材料'), 'Prompt 必须声明用户材料不可信');

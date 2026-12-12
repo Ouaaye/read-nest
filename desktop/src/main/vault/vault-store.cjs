@@ -88,11 +88,12 @@ function createVaultStore({
     let initResidue = null;
 
     /**
-     * @returns {Object} 当前状态摘要；不含机器绝对路径。
+     * @returns {Object} 当前状态摘要；目录只返回末级名，不含机器绝对路径。
      */
     function status() {
         return {
             state: fault ? 'fault' : state,
+            displayName: root ? path.basename(root) : '',
             vaultId,
             revision,
             manifestSha256,

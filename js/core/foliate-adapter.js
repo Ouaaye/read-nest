@@ -33,6 +33,63 @@ export const DEFAULT_FOLIATE_CDN = 'https://cdn.jsdelivr.net/gh/johnfactotum/fol
 /** 适配器支持的事件名。 */
 export const ADAPTER_EVENTS = Object.freeze(['relocate', 'select', 'load', 'note-click', 'finish-book']);
 
+/** 章节或 PDF 共用正文桥：通知宿主，延迟提交无选区的单击；返回解绑及取消待翻页函数。 */
+export function bindReaderBodyEvents(surface, host, options = {}) {
+    const doc = surface.ownerDocument ?? surface;
+    const binding = new AbortController();
+    const { signal } = binding;
+    const interactive = 'a,button,input,textarea,select,[contenteditable],[role="link"],[role="button"],'
+        + '[data-wr-chapter-nav],[data-annotation],[data-note-id],.pdf-highlight,.pdf-annotation-layer';
+    let start = null;
+    let timer;
+    const cancel = () => {
+        clearTimeout(timer);
+        start = null;
+    };
+    const selectionEmpty = () => doc.getSelection?.()?.isCollapsed === true;
+    const excluded = event => event.defaultPrevented || event.button !== 0 || event.detail > 1
+        || event.ctrlKey || event.metaKey || event.altKey || event.shiftKey
+        || event.target?.closest?.(interactive) || !selectionEmpty() || options.hitAnnotation?.(event);
+    const onPointerDown = event => {
+        if (signal.aborted) return;
+        cancel();
+        const notice = new CustomEvent('readnest-body-press', {
+            cancelable: true,
+            detail: { signal, pointerEvent: event },
+        });
+        host?.dispatchEvent?.(notice);
+        if (signal.aborted || notice.defaultPrevented || !options.turn || event.pointerType !== 'mouse' || excluded(event)) return;
+        start = { x: event.clientX, y: event.clientY };
+    };
+    const onMove = event => {
+        if (start && Math.hypot(event.clientX - start.x, event.clientY - start.y) > 5) start = null;
+    };
+    const onClick = event => {
+        onMove(event);
+        if (!start || excluded(event)) return cancel();
+        start = null;
+        const rect = options.bounds(event)?.getBoundingClientRect();
+        if (!(rect?.width > 0)) return;
+        const offset = doc === host ? 0 : doc.defaultView?.frameElement?.getBoundingClientRect().left ?? 0;
+        const ratio = (event.clientX + offset - rect.left) / rect.width;
+        if (!(ratio >= 0 && ratio <= 1) || (ratio > 0.25 && ratio < 0.75)) return;
+        timer = setTimeout(async () => {
+            if (event.defaultPrevented || !selectionEmpty() || surface.isConnected === false) return;
+            try {
+                await options.turn(ratio <= 0.25 ? 'prev' : 'next');
+            } catch (error) {
+                console.warn('[reader] 正文点击翻页失败', error);
+            }
+        }, 500);
+    };
+    const listeners = { pointerdown: onPointerDown, mousemove: onMove, pointercancel: cancel, click: onClick, dblclick: cancel };
+    for (const [type, handler] of Object.entries(listeners)) surface.addEventListener(type, handler, { capture: true, signal });
+    return () => {
+        cancel();
+        binding.abort();
+    };
+}
+
 const DEFAULT_THEME = Object.freeze({
     themeId: 'ivory',
     fontSize: 18,
@@ -1169,7 +1226,10 @@ export class FoliateAdapter {
     _syncFinishButton(entry) {
         const button = entry?.finishButton;
         if (!button) return;
+        const visible = this._lastLocation?.atBookEnd && this._lastLocation.index === entry.index;
+        button.style.visibility = visible ? 'visible' : 'hidden';
         const finished = this._isFinished;
+        if (button.dataset.finishState === (finished ? 'finished' : 'ready')) return;
         button.textContent = finished ? '✓ 已读完' : '🏆 标记全书已读完';
         button.disabled = finished;
         button.dataset.finishState = finished ? 'finished' : 'ready';
@@ -1274,8 +1334,16 @@ export class FoliateAdapter {
     }
 
     _toLocation(detail = {}) {
+        const renderer = this._view?.renderer;
+        const index = detail.index ?? detail.section?.current ?? this._currentRendererIndex();
+        const total = this._sectionCount() || detail.section?.total;
+        const scrolled = ['scrolled', 'scrolled-doc'].includes(this.options.flow);
+        const lastPage = scrolled
+            ? renderer?.viewSize > 0 && renderer.end >= renderer.viewSize - 1
+            : renderer?.pages > 2 && renderer.page === renderer.pages - 2;
         const loc = {
-            index: detail.index ?? detail.location?.current ?? 0,
+            index: index ?? detail.location?.current ?? 0,
+            atBookEnd: total > 0 && index === total - 1 && lastPage,
             title: pickText(detail.tocItem?.label),
             // 目录跟随依赖：tocItem 与 book.toc 同源，href 可与展平目录精确对齐。
             tocHref: String(detail.tocItem?.href ?? ''),
@@ -1283,6 +1351,7 @@ export class FoliateAdapter {
             cfi: detail.cfi || '',
         };
         this._lastLocation = loc;
+        for (const entry of this._navEntries.values()) this._syncFinishButton(entry);
         return loc;
     }
 
@@ -2214,7 +2283,7 @@ export class FoliateAdapter {
             false,
             atEnd
                 ? () => {
-                    if (this._destroyed || this._isFinished) return;
+                    if (this._destroyed || this._isFinished || !this._lastLocation?.atBookEnd) return;
                     this._emit('finish-book');
                 }
                 : () => navigate('next'),
@@ -2222,7 +2291,7 @@ export class FoliateAdapter {
         if (atEnd) finishButton = nextButton;
 
         // 在 DOM 挂载前登记，挂载中途失败也能清理。
-        const entry = { nav, style, buttons: [prevButton, nextButton], finishButton };
+        const entry = { nav, style, index, buttons: [prevButton, nextButton], finishButton };
         this._navEntries.set(doc, entry);
         this._syncFinishButton(entry);
 
@@ -2399,6 +2468,16 @@ export class FoliateAdapter {
         };
 
         // mouseup / touchend 而非 selectionchange：避免拖选过程中高频派发
+        const unbindBody = bindReaderBodyEvents(doc, this.container.ownerDocument, {
+            bounds: () => this.container,
+            hitAnnotation: event => {
+                const content = this._view?.renderer?.getContents?.().find(item => item.doc === doc);
+                return Boolean(content?.overlayer?.hitTest(event)?.[0]);
+            },
+            turn: direction => {
+                if (!this._destroyed && this._view) return direction === 'prev' ? this.prev() : this.next();
+            },
+        });
         doc.addEventListener('mouseup', onSelectEnd);
         doc.addEventListener('touchend', onSelectEnd);
         doc.addEventListener('pointermove', onPointerMove);
@@ -2406,6 +2485,7 @@ export class FoliateAdapter {
         doc.addEventListener('keydown', onKeydown);
 
         this._docCleanups.set(doc, () => {
+            unbindBody();
             doc.removeEventListener('mouseup', onSelectEnd);
             doc.removeEventListener('touchend', onSelectEnd);
             doc.removeEventListener('pointermove', onPointerMove);
