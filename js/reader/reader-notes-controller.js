@@ -75,6 +75,32 @@ export function createReaderNotesController(context = {}) {
   let highlightRefreshQueued = false;
   let wordCardSeq = 0;
   let activeWordCard = null;
+  // 桌面线笔记写门面：测试可注入 vaultNotes；生产从 /vault-bookshelf.mjs 懒加载。
+  // 判定与段1 回灌一致——桌面桥存在才走金库，网页线保持整书 saveBookNow。
+  const vaultNotes = context.vaultNotes
+    && typeof context.vaultNotes.save === 'function'
+    && typeof context.vaultNotes.remove === 'function'
+    ? context.vaultNotes
+    : null;
+  const usesDesktopVault = typeof context.usesDesktopVault === 'function'
+    ? context.usesDesktopVault
+    : () => Boolean(vaultNotes) || typeof globalThis.readnestDesktop?.vault?.status === 'function';
+  let vaultWriterPromise = null;
+
+  /** 懒加载笔记写门面；加载失败不缓存失败态，下次重试。 */
+  function loadVaultNoteWriter() {
+    if (vaultNotes) return Promise.resolve(vaultNotes);
+    if (!vaultWriterPromise) {
+      vaultWriterPromise = import('/vault-bookshelf.mjs').then(module => ({
+        save: (book, note) => module.saveVaultNote(globalThis.readnestDesktop, book, note),
+        remove: (book, noteId) => module.removeVaultNote(globalThis.readnestDesktop, book, noteId),
+      })).catch(error => {
+        vaultWriterPromise = null;
+        throw error;
+      });
+    }
+    return vaultWriterPromise;
+  }
 
   const selectionMenu = reactive({
     show: false, x: 0, y: 0, pIdx: 0, startOffset: 0, endOffset: 0, text: '',
@@ -203,6 +229,30 @@ export function createReaderNotesController(context = {}) {
     if (!book) return;
     try { await saveBookNow(book); scheduleSync(); }
     catch (error) { showToast(`保存失败：${error?.message || error}`); }
+  }
+
+  /**
+   * 笔记逐条落盘：桌面态走 notes 门面（先写新笔记再墓碑被吸收条目），
+   * 网页态沿用整书 saveBookNow。门面失败只告警，不伪装成功，也不回退去写 IndexedDB。
+   *
+   * @param {Object} book 当前书籍。
+   * @param {Array<{type: 'save'|'remove', note?: Object, noteId?: string}>} writes 逐条写计划。
+   * @returns {Promise<void>}
+   */
+  async function persistNoteWrites(book, writes = []) {
+    if (!usesDesktopVault()) { await persist(book); return; }
+    const pending = writes.filter(write => write && (write.type === 'remove' ? write.noteId : write.note));
+    if (!pending.length) return;
+    try {
+      const writer = await loadVaultNoteWriter();
+      for (const write of pending) {
+        if (write.type === 'remove') await writer.remove(book, write.noteId);
+        else await writer.save(book, write.note);
+      }
+      scheduleSync();
+    } catch (error) {
+      showToast(`保存失败：${error?.message || error}`);
+    }
   }
 
   function showSelection(selection) {
@@ -338,12 +388,15 @@ export function createReaderNotesController(context = {}) {
     };
     if (lockingCfi) note.cfi = lockingCfi;
     try {
+      // 本次操作中被吸收/墓碑化的旧条目；桌面态需要把它们逐条写成金库墓碑。
+      const removedNotes = [];
       if (pdf) {
         note.pageNumber = selection.pageNumber;
         note.rects = selection.rawData?.rects?.length ? selection.rawData.rects : [selection.rawData?.normalized].filter(Boolean);
         const replaced = notesOf(book).filter(old => old.pageNumber === note.pageNumber && rectsOverlap(old.rects || [], note.rects));
         note.comment = [...new Set([comment, ...replaced.map(old => old.comment)].map(v => String(v || '').trim()).filter(Boolean))].join('\n\n');
         replaced.forEach(old => { old.isDeleted = true; old.updatedAt = now; });
+        removedNotes.push(...replaced);
         book.notes ||= []; book.notes.push(note);
       } else if (lockingCfi) {
         const view = engine?._view;
@@ -400,6 +453,7 @@ export function createReaderNotesController(context = {}) {
         merged.cfi = typeof mergedCfi === 'string' && mergedCfi.trim() ? mergedCfi : lockingCfi;
         merged.quote = offsets.paragraphText.slice(merged.startOffset, merged.endOffset);
         book.notes = result.mergedNotes;
+        removedNotes.push(...result.absorbedNotes);
       } else if (validRange(note)) {
         const paragraphText = String(selection.paragraphText ?? '');
         note.chapterIndex = Math.max(0, Number(selection.chapterIndex ?? location.index ?? 0));
@@ -408,6 +462,7 @@ export function createReaderNotesController(context = {}) {
         note.coordinateSpace = selection.coordinateSpace || 'chapter-text-v1';
         const result = mergeTextHighlightRanges(book.notes || [], note);
         book.notes = result.mergedNotes;
+        removedNotes.push(...result.absorbedNotes);
       } else throw new Error('选区缺少可持久化的定位信息');
 
       book.updatedAt = now;
@@ -416,7 +471,14 @@ export function createReaderNotesController(context = {}) {
       saved.updatedAt = now;
       if (lockingCfi && !String(saved.cfi || '').trim()) saved.cfi = lockingCfi;
       refreshHighlights();
-      await persist(book);
+      // 先写合并后的新笔记，再把被吸收旧条目写成墓碑；中途失败时宁留旧墓碑也不丢新划线。
+      const writes = [{ type: 'save', note: saved }];
+      for (const removed of removedNotes) {
+        if (typeof removed?.vaultNoteId === 'string' && removed.vaultNoteId) {
+          writes.push({ type: 'remove', noteId: removed.vaultNoteId });
+        }
+      }
+      await persistNoteWrites(book, writes);
       return saved;
     } catch (error) {
       if (error?.code === 'CFI_RESOLVE_TIMEOUT') console.warn('[reader-notes] 划线已安全熔断', error);
@@ -459,7 +521,7 @@ export function createReaderNotesController(context = {}) {
     const updated = patchNoteInPlace(noteOrId, patch);
     if (!updated) return null;
     refreshHighlights({ immediate: true });
-    await persist(bookNow());
+    await persistNoteWrites(bookNow(), [{ type: 'save', note: updated }]);
     return updated;
   }
 
@@ -473,13 +535,15 @@ export function createReaderNotesController(context = {}) {
   async function deleteNote(noteOrId) {
     const book = bookNow(); const id = noteIdOf(noteOrId);
     if (!book || !id) return false;
-    const now = Date.now(); let deleted = false;
+    const now = Date.now(); let deleted = false; let tombstone = null;
     book.notes = (book.notes || []).map(note => {
       if (note.id !== id || note.isDeleted) return note;
-      deleted = true; return { ...note, isDeleted: true, updatedAt: now };
+      deleted = true; tombstone = { ...note, isDeleted: true, updatedAt: now }; return tombstone;
     });
     if (!deleted) return false;
-    book.updatedAt = now; getToolbar()?.hide?.(); refreshHighlights(); await persist(book); return true;
+    book.updatedAt = now; getToolbar()?.hide?.(); refreshHighlights();
+    await persistNoteWrites(book, [{ type: 'remove', noteId: tombstone?.vaultNoteId }]);
+    return true;
   }
 
   async function applyHighlight(styleType = DEFAULT_STYLE, options = {}) {
@@ -722,6 +786,7 @@ export function createReaderNotesController(context = {}) {
     saveInlineNoteEdit, hasThought, getThoughtText, formatTimestamp, upsertHighlightOrNote, deleteNote,
     isLongNoteQuote, isNoteQuoteExpanded, toggleNoteQuoteExpanded,
     renderParagraphWithHighlights, refreshHighlights, flushHighlights, jumpToNote, editNoteComment, closeReaderComment,
+    saveNotePatch,
     trapReaderCommentFocus, saveReaderComment, handleToolbarAction,
     cancelWordLookup,
   };
@@ -804,6 +869,60 @@ export async function __testReaderNotesControllerSuite() {
     normalizeLookupWord('a') === '',
     normalizeLookupWord(`${'a'.repeat(46)}`) === '',
     normalizeLookupWord('Hello!') === '',
+  );
+
+  // 桌面线写路径：新建/改想法/删除逐条走 notes 门面，内存同步墓碑，IndexedDB 零写入。
+  const vaultWrites = [];
+  const desktopBook = {
+    id: 'bk_notes_desktop', recordId: 'bk_st_desktop:epub:' + 'a'.repeat(64),
+    versionId: 'a'.repeat(64) + ':epub', updatedAt: 0, notes: [], currentChapter: 0,
+  };
+  let desktopSaves = 0;
+  const desktopController = createReaderNotesController({
+    state: { currentBook: desktopBook, readerComment: { open: false } },
+    saveBookNow: async () => { desktopSaves += 1; },
+    usesDesktopVault: () => true,
+    vaultNotes: {
+      save: async (_book, note) => {
+        vaultWrites.push({ type: 'save', id: note.id, vaultNoteId: note.vaultNoteId,
+          quote: note.quote, comment: note.comment });
+        note.vaultNoteId = note.vaultNoteId || `nt_desktop_${vaultWrites.length}`;
+        return { noteId: note.vaultNoteId, created: true, isDeleted: false };
+      },
+      remove: async (_book, noteId) => {
+        vaultWrites.push({ type: 'remove', id: noteId });
+        return { noteId, isDeleted: true };
+      },
+    },
+    isPdfBook: () => false, getAdapter: () => null,
+  });
+  const desktopFirst = await desktopController.upsertHighlightOrNote({
+    selection: {
+      text: '桌面划线', chapterIndex: 0, pIdx: 0, startOffset: 0, endOffset: 4,
+      paragraphText: '桌面划线测试',
+    },
+    color: 'green', style: 'marker', comment: '桌面想法',
+  });
+  checks.push(
+    Boolean(desktopFirst && desktopFirst.vaultNoteId === 'nt_desktop_1'),
+    vaultWrites.length === 1 && vaultWrites[0].type === 'save'
+      && vaultWrites[0].quote === '桌面划线' && vaultWrites[0].comment === '桌面想法'
+      && vaultWrites[0].vaultNoteId === undefined,
+    desktopSaves === 0,
+  );
+  await desktopController.saveNotePatch(desktopFirst, { comment: '改后想法' });
+  checks.push(
+    vaultWrites.length === 2 && vaultWrites[1].type === 'save'
+      && vaultWrites[1].id === desktopFirst.id && vaultWrites[1].vaultNoteId === 'nt_desktop_1'
+      && desktopBook.notes.find(note => note.id === desktopFirst.id)?.comment === '改后想法'
+      && desktopSaves === 0,
+  );
+  const desktopDeleted = await desktopController.deleteNote(desktopFirst);
+  checks.push(
+    desktopDeleted === true,
+    desktopBook.notes.some(note => note.id === desktopFirst.id && note.isDeleted === true),
+    vaultWrites.at(-1)?.type === 'remove' && vaultWrites.at(-1)?.id === 'nt_desktop_1',
+    desktopSaves === 0,
   );
 
   const highlightRenders = [];

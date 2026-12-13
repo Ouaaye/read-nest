@@ -216,6 +216,9 @@ export function adaptVaultNote(record) {
     const updatedMs = toEpochMilliseconds(record.updatedAt);
     const note = {
         id,
+        // 渲染层内部标记：有金库笔记 ID 的条目编辑/删除时必须沿用 Main 的 id，
+        // 不能把渲染层随机 id 当金库主键。
+        vaultNoteId: id,
         chapterIndex,
         chapterTitle: Number.isSafeInteger(pageNumber) && pageNumber > 0
             ? `第 ${pageNumber} 页`
@@ -276,6 +279,115 @@ export async function readVaultNotes(vault = globalThis.readnestDesktop?.vault, 
     }
     const notes = payload.notes.map(adaptVaultNote).filter(Boolean);
     return { ok: true, recordId, versionId, notes };
+}
+
+/**
+ * 把渲染层笔记适配成 Main `notes.save` 的草稿（`note-model.createNote` 输入）。
+ *
+ * 输入：阅读器笔记（quote/comment/cfi/pageNumber/offsets/color/styleType/毫秒时间戳）。
+ * 输出：可结构克隆的纯数据草稿；锚点显式给出 engine，避免 Main 从旧字段猜测。
+ * 副作用：无。
+ * 边界：Main 的笔记 schema 只承接 entry/anchor/color/style/时间戳；`pIdx`/`rects`
+ *   等 PDF 展示字段不在 schema 内（段3 schema ADR 处理），这里不伪装成已保存。
+ *
+ * @param {Object} note 渲染层笔记。
+ * @returns {Object} `notes.save` 的 `draft`。
+ */
+export function toVaultNoteDraft(note) {
+    const source = note && typeof note === 'object' ? note : {};
+    const draft = {
+        chapter: String(source.chapterTitle ?? '').trim(),
+        quote: String(source.quote ?? ''),
+        comment: String(source.comment ?? ''),
+        color: NOTE_COLOR_TOKENS.includes(source.color) ? source.color : 'yellow',
+        style: String(source.styleType || source.style || 'marker'),
+    };
+
+    const page = Number.isSafeInteger(source.pageNumber) && source.pageNumber > 0
+        ? source.pageNumber
+        : null;
+    const cfi = typeof source.cfi === 'string' && /^epubcfi\(.+\)$/.test(source.cfi.trim())
+        ? source.cfi.trim()
+        : '';
+    const anchor = page ? { engine: 'pdf', page } : { engine: 'epub' };
+    if (cfi && !page) anchor.cfi = cfi;
+    if (Number.isSafeInteger(source.chapterIndex) && source.chapterIndex >= 0) {
+        anchor.chapterIndex = source.chapterIndex;
+    }
+    const start = source.startOffset;
+    const end = source.endOffset;
+    if (Number.isSafeInteger(start) && Number.isSafeInteger(end) && start >= 0 && end >= start) {
+        anchor.offsets = { start, end };
+    }
+    draft.anchor = anchor;
+
+    // 保留来源时间：Main 新建时用它写 createdAt，编辑时仍以 Main 已存的原值为准。
+    const createdMs = Number(source.createdAt);
+    const createdDate = new Date(createdMs);
+    if (createdMs > 0 && Number.isFinite(createdDate.getTime())) {
+        const iso = createdDate.toISOString();
+        draft.createdAt = iso;
+        draft.annotatedAt = iso;
+    }
+    return draft;
+}
+
+/**
+ * 把一条渲染层笔记写入金库当前书当前版本。
+ *
+ * 新建：不带 `noteId`，由 Main 生成金库笔记 ID，回执的 `noteId` 回写到
+ * `note.vaultNoteId`，后续编辑/删除沿用该 ID。编辑：带 `vaultNoteId`。
+ * operationId 由 Main 笔记流程自行生成，渲染层不另造第二套。
+ *
+ * @param {Object} [bridge] 桌面桥（`globalThis.readnestDesktop`）。
+ * @param {{recordId: string, versionId: string}} book 书架投影条目。
+ * @param {Object} note 渲染层笔记。
+ * @returns {Promise<Object>} Main 回执 `{noteId, created, isDeleted, revision, operationId}`。
+ * @throws {Error} 桥缺失、身份缺失或 Main 拒绝时抛可展示错误。
+ */
+export async function saveVaultNote(bridge = globalThis.readnestDesktop, book, note) {
+    const notes = bridge?.notes;
+    if (!notes || typeof notes.save !== 'function') {
+        throw new Error('桌面金库笔记写桥不可用，无法保存笔记。');
+    }
+    const recordId = book?.recordId;
+    const versionId = book?.versionId;
+    if (typeof recordId !== 'string' || !recordId || typeof versionId !== 'string' || !versionId) {
+        throw new Error('桌面书架条目缺少记录键或版本 ID，无法保存笔记。');
+    }
+    const request = { recordId, versionId, draft: toVaultNoteDraft(note) };
+    const vaultNoteId = typeof note?.vaultNoteId === 'string' ? note.vaultNoteId : '';
+    if (vaultNoteId) request.noteId = vaultNoteId;
+    const receipt = unwrap(await notes.save(request));
+    if (note && typeof note === 'object' && typeof receipt?.noteId === 'string' && receipt.noteId) {
+        note.vaultNoteId = receipt.noteId;
+    }
+    return receipt;
+}
+
+/**
+ * 把一条笔记写成金库墓碑（Main 只置 `isDeleted`，不物理移除）。
+ *
+ * @param {Object} [bridge] 桌面桥（`globalThis.readnestDesktop`）。
+ * @param {{recordId: string, versionId: string}} book 书架投影条目。
+ * @param {string} noteId 金库笔记 ID（渲染层 `vaultNoteId`）。
+ * @returns {Promise<Object>} Main 回执。
+ * @throws {Error} 桥缺失、身份缺失或 Main 拒绝时抛可展示错误。
+ */
+export async function removeVaultNote(bridge = globalThis.readnestDesktop, book, noteId) {
+    const notes = bridge?.notes;
+    if (!notes || typeof notes.remove !== 'function') {
+        throw new Error('桌面金库笔记写桥不可用，无法删除笔记。');
+    }
+    const recordId = book?.recordId;
+    const versionId = book?.versionId;
+    if (typeof recordId !== 'string' || !recordId || typeof versionId !== 'string' || !versionId) {
+        throw new Error('桌面书架条目缺少记录键或版本 ID，无法删除笔记。');
+    }
+    if (typeof noteId !== 'string' || !noteId) {
+        throw new Error('要删除的笔记缺少金库笔记 ID。');
+    }
+    return unwrap(await notes.remove({ recordId, versionId, noteId }));
 }
 
 async function readFile(vault, selector, fileName, byteCount) {

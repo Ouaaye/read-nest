@@ -38,7 +38,9 @@ export function createPersistenceCoordinator(context = {}) {
   const showToast = typeof context.showToast === 'function' ? context.showToast : () => {};
   const deepToRaw = typeof context.deepToRaw === 'function' ? context.deepToRaw : value => value;
   const vaultAdapter = context.fsAdapter || fsAdapter;
-  const usesDesktopVault = typeof globalThis.readnestDesktop?.vault?.status === 'function';
+  const usesDesktopVault = typeof context.usesDesktopVault === 'function'
+    ? Boolean(context.usesDesktopVault())
+    : typeof globalThis.readnestDesktop?.vault?.status === 'function';
   const windowObj = context.windowObj || globalThis.window || globalThis;
   const documentRef = context.document || windowObj?.document || globalThis.document;
   const syncOrchestrator = context.syncOrchestrator || null;
@@ -211,7 +213,15 @@ export function createPersistenceCoordinator(context = {}) {
     if (!book || isRestoringBackup()) return;
     clearTimer(saveTimers.get(book.id));
     saveTimers.delete(book.id);
-    await db.saveBook(deepToRaw(book));
+    const snapshot = deepToRaw(book);
+    // 桌面态笔记按条走 notes 门面写金库；旧 IndexedDB 副本不得再随整书回写，
+    // 否则重启回灌后会被旧副本覆盖。其余字段本轮保留现有落盘行为。
+    let persisted = snapshot;
+    if (usesDesktopVault && snapshot && typeof snapshot === 'object') {
+      persisted = { ...snapshot };
+      delete persisted.notes;
+    }
+    await db.saveBook(persisted);
     stamps.set(book.id, book.updatedAt);
     mirrorBook(book);
     const known = getBooks();

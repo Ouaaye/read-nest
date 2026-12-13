@@ -240,6 +240,9 @@ export function createDictController(context = {}) {
   const createNote = typeof context.createNote === 'function'
     ? context.createNote
     : null;
+  const usesDesktopVault = typeof context.usesDesktopVault === 'function'
+    ? context.usesDesktopVault
+    : () => typeof globalThis.readnestDesktop?.vault?.status === 'function';
   const vaultAdapter = context.vaultAdapter || null;
   const builtinLanguageCodes = new Set(
     DEFAULT_TRANSLATE_TARGET_LANGS.map(item => item.code),
@@ -1098,8 +1101,12 @@ export function createDictController(context = {}) {
         if (!Number.isFinite(bookUpdatedAt)) book.updatedAt = savedAt;
       }
 
-      const snapshot = sanitize(book);
-      if (snapshot) await saveBookNow(snapshot);
+      // 桌面态 createNote 已把想法经阅读器控制器逐条写入金库 notes 门面；
+      // 这里不再整书落盘，避免把旧 notes 副本写回 IndexedDB。
+      if (!usesDesktopVault()) {
+        const snapshot = sanitize(book);
+        if (snapshot) await saveBookNow(snapshot);
+      }
       scheduleSync();
       showToast('已保存为想法');
       return note;

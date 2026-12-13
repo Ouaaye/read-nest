@@ -174,6 +174,59 @@ export function createModalController(context = {}) {
   const saveBookNow = typeof context.saveBookNow === 'function'
     ? context.saveBookNow
     : async (book) => { await context.db?.saveBook?.(deepToRaw(book)); };
+  // 桌面线笔记写门面：测试可注入 vaultNotes；生产从 /vault-bookshelf.mjs 懒加载。
+  const vaultNotes = context.vaultNotes
+    && typeof context.vaultNotes.save === 'function'
+    && typeof context.vaultNotes.remove === 'function'
+    ? context.vaultNotes
+    : null;
+  const usesDesktopVault = typeof context.usesDesktopVault === 'function'
+    ? context.usesDesktopVault
+    : () => Boolean(vaultNotes) || typeof globalThis.readnestDesktop?.vault?.status === 'function';
+  let vaultWriterPromise = null;
+
+  /** 懒加载笔记写门面；加载失败不缓存失败态，下次重试。 */
+  function loadVaultNoteWriter() {
+    if (vaultNotes) return Promise.resolve(vaultNotes);
+    if (!vaultWriterPromise) {
+      vaultWriterPromise = import('/vault-bookshelf.mjs').then(module => ({
+        save: (book, note) => module.saveVaultNote(globalThis.readnestDesktop, book, note),
+        remove: (book, noteId) => module.removeVaultNote(globalThis.readnestDesktop, book, noteId),
+      })).catch(error => {
+        vaultWriterPromise = null;
+        throw error;
+      });
+    }
+    return vaultWriterPromise;
+  }
+
+  /**
+   * 单条笔记落盘：桌面态按条写入金库，网页态沿用整书 saveBookNow。
+   * 失败照实抛出，由调用方 toast，不伪装成功。
+   *
+   * @param {Object} book 当前书籍。
+   * @param {Object} note 渲染层笔记。
+   * @returns {Promise<void>}
+   */
+  async function persistVaultNote(book, note) {
+    if (!usesDesktopVault()) return saveBookNow(book);
+    const writer = await loadVaultNoteWriter();
+    await writer.save(book, note);
+  }
+
+  /**
+   * 单条笔记墓碑：桌面态交给金库 remove，网页态整书软删。
+   *
+   * @param {Object} book 当前书籍。
+   * @param {string} noteId 金库笔记 ID；缺省时网页态仍整书落盘。
+   * @returns {Promise<void>}
+   */
+  async function persistVaultNoteRemoval(book, noteId) {
+    if (!usesDesktopVault()) return saveBookNow(book);
+    if (typeof noteId !== 'string' || !noteId) return undefined;
+    const writer = await loadVaultNoteWriter();
+    return writer.remove(book, noteId);
+  }
   const updateBookFields = typeof context.updateBookFields === 'function'
     ? context.updateBookFields : null;
 
@@ -393,16 +446,23 @@ export function createModalController(context = {}) {
   function updateNote(book, note, field, value) {
     note[field] = value;
     note.updatedAt = Date.now();
-    void Promise.resolve(saveBookNow(book)).catch((error) => {
+    void Promise.resolve().then(() => persistVaultNote(book, note)).catch((error) => {
       console.error('[modal-controller] 笔记保存失败', error);
       showToast(`保存失败：${error?.message || error}`, 4500);
     });
   }
 
-  /** 编辑器内删除划线（软删除由同步引擎传播） */
+  /** 编辑器内删除划线：内存置墓碑，桌面态走金库 remove，网页态整书软删传播。 */
   function deleteNoteFromEditor(book, note) {
-    book.notes = (book.notes || []).filter(n => n.id !== note.id);
-    void Promise.resolve(saveBookNow(book)).catch((error) => {
+    const now = Date.now();
+    let tombstone = null;
+    book.notes = (book.notes || []).map((entry) => {
+      if (entry.id !== note.id || entry.isDeleted) return entry;
+      tombstone = { ...entry, isDeleted: true, updatedAt: now };
+      return tombstone;
+    });
+    if (!tombstone) return;
+    void Promise.resolve().then(() => persistVaultNoteRemoval(book, tombstone.vaultNoteId)).catch((error) => {
       console.error('[modal-controller] 笔记删除失败', error);
       showToast(`保存失败：${error?.message || error}`, 4500);
     });
