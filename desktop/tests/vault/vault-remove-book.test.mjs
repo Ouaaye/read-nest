@@ -168,7 +168,12 @@ test('REMOVE_BOOK 归档完整记录、保留源对象，重启后不再回弹',
     assert.equal(fs.existsSync(archivePath), true, '归档 JSON 对象必须落盘');
     const archiveDoc = JSON.parse(fs.readFileSync(archivePath, 'utf8'));
     assert.equal(archiveDoc.kind, 'book-archive');
-    assert.equal(archiveDoc.removal, 'user-removed');
+    assert.equal(archive.reason, 'user-removed');
+    assert.equal(archiveDoc.reason, archive.reason);
+    assert.equal(Object.hasOwn(archive, 'removal'), false);
+    assert.equal(Object.hasOwn(archiveDoc, 'removal'), false);
+    assert.equal(archive.removedAt, NOW());
+    assert.equal(archiveDoc.removedAt, archive.removedAt);
     assert.equal(archiveDoc.record.recordId, recordId);
     assert.equal(archiveDoc.record.notes.length, 1, '笔记必须随记录进入归档');
     assert.equal(archiveDoc.record.notes[0].quote, '被移除书里的划线');

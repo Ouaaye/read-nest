@@ -19,6 +19,7 @@ const { sha256Hex } = require('./vault-fs.cjs');
 
 /** 归档原因常量；与 `vault-schema.cjs` 的 `ARCHIVE_REASONS` 对应。 */
 const ARCHIVE_REASON_VERSION_REPLACED = 'version-replaced';
+const ARCHIVE_REASON_USER_REMOVED = 'user-removed';
 
 /** 命令类型。 */
 const COMMAND_TYPES = Object.freeze({
@@ -273,10 +274,9 @@ function applyCommand(state, command, { now }) {
             kind: 'book-archive',
             recordId: target.recordId,
             versionId: target.versionId,
-            reason: ARCHIVE_REASON_VERSION_REPLACED,
+            reason: ARCHIVE_REASON_USER_REMOVED,
             archivedAt: createdAt,
             removedAt: createdAt,
-            removal: 'user-removed',
             record: clone(target),
             logs: clone(payload.archivedLogs || []),
         });
@@ -289,7 +289,7 @@ function applyCommand(state, command, { now }) {
         manifest.archives.push({
             recordId: target.recordId,
             versionId: target.versionId,
-            reason: ARCHIVE_REASON_VERSION_REPLACED,
+            reason: ARCHIVE_REASON_USER_REMOVED,
             archivedAt: createdAt,
             removedAt: createdAt,
             record: { sha256: archiveObject.sha256, bytes: archiveObject.bytes },

@@ -12,6 +12,7 @@ import { createRequire } from 'node:module';
 
 const require = createRequire(import.meta.url);
 const schema = require('../src/main/vault/vault-schema.cjs');
+const { validateSnapshotConsistency } = require('../src/main/backup/backup-manifest.cjs');
 
 const SHA = 'c'.repeat(64);
 const NOW = '2026-12-09T01:00:00.000Z';
@@ -81,6 +82,46 @@ function manifest(overrides = {}) {
 test('合法指针/清单通过校验', () => {
     assert.equal(schema.validatePointer(pointer()).ok, true);
     assert.equal(schema.validateManifest(manifest()).ok, true);
+});
+
+const archivedRecord = record();
+const archiveEntry = {
+    recordId: archivedRecord.recordId,
+    versionId: archivedRecord.versionId,
+    reason: 'version-replaced',
+    archivedAt: NOW,
+    record: { sha256: 'd'.repeat(64), bytes: 100 },
+};
+
+test('归档清单接受 version-replaced 和 user-removed，新删除条目以 reason 标识', () => {
+    assert.deepEqual(schema.ARCHIVE_REASONS, ['version-replaced', 'user-removed']);
+    assert.equal(schema.validateManifest(manifest({ archives: [archiveEntry] })).ok, true);
+    const removed = { ...archiveEntry, reason: 'user-removed', removedAt: NOW };
+    assert.equal(schema.validateManifest(manifest({ books: [], archives: [removed] })).ok, true);
+});
+
+test('归档清单拒绝未知 reason', () => {
+    const unknown = { ...archiveEntry, reason: 'unknown' };
+    assert.equal(schema.validateManifest(manifest({ archives: [unknown] })).reason, 'manifest-archive-bad-reason');
+});
+
+test('历史用户删除以归档 JSON 的 removal=user-removed 或清单的 removedAt 识别，旧 reason 仍通过校验', () => {
+    const legacyEntry = { ...archiveEntry, removedAt: NOW };
+    const legacyArchive = {
+        schemaVersion: 1,
+        kind: 'book-archive',
+        recordId: legacyEntry.recordId,
+        versionId: legacyEntry.versionId,
+        reason: legacyEntry.reason,
+        archivedAt: NOW,
+        removedAt: NOW,
+        removal: 'user-removed',
+        record: archivedRecord,
+        logs: [],
+    };
+    const snapshot = manifest({ books: [], archives: [legacyEntry] });
+    assert.equal(schema.validateManifest(snapshot).ok, true);
+    assert.equal(validateSnapshotConsistency(snapshot, () => legacyArchive).ok, true);
 });
 
 test('未知 schemaVersion 一律拒绝，不做兼容猜测', () => {

@@ -18,7 +18,7 @@ const { VAULT_SCHEMA_VERSION, SUPPORTED_FORMATS, isSha256Hex } = require('./vaul
 const RECORD_STATUSES = Object.freeze(['wish', 'imported', 'active']);
 
 /** 归档原因。 */
-const ARCHIVE_REASONS = Object.freeze(['version-replaced']);
+const ARCHIVE_REASONS = Object.freeze(['version-replaced', 'user-removed']);
 
 const ISO_TIMESTAMP_PATTERN = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/;
 
