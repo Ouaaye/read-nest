@@ -6,6 +6,46 @@
  * 渲染与事件绑定仍由 `ui/settings-controller.js` 负责。字符数与 SHA-256
  * （按 LF 归一）是 Q-W7 模板切片契约，改动模板必须同步更新契约与专项断言。
  */
+
+/** 桌面启动器小节及分隔空行，供网页入口在编译前整段移除。 */
+export const LAUNCHER_SETTINGS_SECTION = `
+      <section v-if="state.settings.launcherSupported" class="rounded-xl border p-4 space-y-3"
+               style="background:var(--settings-bg-elevated);border-color:var(--settings-border)">
+        <div class="flex items-start justify-between gap-3">
+          <h3 class="font-semibold" style="color:var(--settings-text-title)">书架联动</h3>
+          <span class="wr-vault-badge shrink-0 rounded-full border px-2.5 py-1 text-xs inline-flex items-center gap-1.5"
+                data-testid="launcher-status-badge" :data-tone="launcherStatusBadge().tone" role="status"
+                style="border-color:var(--settings-border);color:var(--settings-text-main);background:var(--settings-bg-input)">
+            <span class="wr-status-pill__dot" aria-hidden="true"></span>
+            <span>{{ launcherStatusBadge().label }}</span>
+          </span>
+        </div>
+        <p v-if="state.settings.launcherError" class="text-xs leading-relaxed" role="alert"
+           style="color:var(--settings-text-main)">{{ state.settings.launcherError }}</p>
+        <div class="flex flex-wrap justify-end gap-2">
+          <button type="button" data-testid="launcher-bind"
+                  class="rounded-lg border px-3 py-2 text-xs hover:opacity-80 disabled:opacity-50"
+                  style="border-color:var(--settings-border);color:var(--settings-text-main)"
+                  :disabled="!!state.settings.launcherBusy" @click="bindLauncher">
+            {{ state.settings.launcherBusy === 'bind' ? '等待选择…' : '绑定启动器' }}
+          </button>
+          <button type="button" data-testid="launcher-open"
+                  class="rounded-lg border px-3 py-2 text-xs hover:opacity-80 disabled:opacity-50"
+                  style="border-color:var(--settings-border);color:var(--settings-text-main)"
+                  :disabled="!!state.settings.launcherBusy || state.settings.launcherStatus !== 'bound'" @click="openLauncher">
+            {{ state.settings.launcherBusy === 'open' ? '打开中…' : '打开书架' }}
+          </button>
+          <button type="button" data-testid="launcher-unbind"
+                  class="rounded-lg border px-3 py-2 text-xs hover:opacity-80 disabled:opacity-50"
+                  style="border-color:var(--settings-border);color:var(--settings-text-sub)"
+                  :disabled="!!state.settings.launcherBusy || !['bound', 'invalid'].includes(state.settings.launcherStatus)"
+                  @click="unbindLauncher">
+            {{ state.settings.launcherBusy === 'unbind' ? '解绑中…' : '解除绑定' }}
+          </button>
+        </div>
+      </section>
+`;
+
 /**
  * 设置弹窗模板。
  * @type {string}
@@ -180,7 +220,7 @@ export const SETTINGS_MODAL_TEMPLATE = `
           </button>
         </div>
       </section>
-
+${LAUNCHER_SETTINGS_SECTION}
       <section data-testid="dict-settings-shortcut" class="rounded-2xl border px-4 py-3"
                style="background:var(--settings-bg-elevated);border-color:var(--settings-border)">
         <div class="flex items-center justify-between gap-3">

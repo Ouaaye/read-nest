@@ -38,6 +38,7 @@ import {
   SETTINGS_MODAL_TEMPLATE,
   DICT_SETTINGS_PANEL_TEMPLATE,
   AI_SKILLS_MODAL_TEMPLATE,
+  LAUNCHER_SETTINGS_SECTION,
 } from '../templates/settings-templates.js';
 
 /** 模板字符串已迁至 templates/settings-templates.js；此处保留同值门面导出。 */
@@ -46,6 +47,15 @@ export {
   DICT_SETTINGS_PANEL_TEMPLATE,
   AI_SKILLS_MODAL_TEMPLATE,
 };
+
+/**
+ * 按桌面桥装配设置卡片，网页模板保留原有字节及 Vue 节点结构。
+ * @param {string} template 包含设置弹窗的应用模板。
+ * @returns {string} 交给 Vue 编译的模板。
+ */
+export function resolveLauncherSettingsTemplate(template) {
+  return globalThis.readnestDesktop?.launcher ? template : template.replace(LAUNCHER_SETTINGS_SECTION, '');
+}
 
 /** 保留既有导出路径；统一实现位于 utils/raw.js。 */
 export { deepToRaw };
@@ -1138,6 +1148,10 @@ export function createSettingsUiState(settingsState, initialProfile = null) {
     vaultBound: false,
     vaultName: '',
     vaultBusy: '',
+    launcherSupported: false,
+    launcherStatus: 'unbound',
+    launcherBusy: '',
+    launcherError: '',
   };
 }
 
@@ -1706,6 +1720,14 @@ export function createSettingsActions(options) {
 
   /** 读取已持久化目录句柄，只展示状态，不在设置面板打开时申请额外权限。 */
   async function refreshWorkspaceStatus() {
+    state.settings.launcherSupported = Boolean(globalThis.readnestDesktop?.launcher);
+    if (state.settings.launcherSupported) {
+      try {
+        await runLauncherAction('status');
+      } catch (error) {
+        console.warn('[settings-controller] 书架联动状态读取失败', error);
+      }
+    }
     const desktopVault = resolveDesktopVaultBridge();
     if (desktopVault) {
       await refreshDesktopVaultStatus(desktopVault);
@@ -1742,6 +1764,52 @@ export function createSettingsActions(options) {
     if (status?.state === 'ok') return { tone: status.tone, label: '已绑定' };
     const bound = status ? status.state === 'idle' : state.settings.vaultBound;
     return { tone: status?.tone || (bound ? 'idle' : 'neutral'), label: bound ? '已绑定' : '未绑定' };
+  }
+
+  /** @returns {{tone: string, label: string}} 书架联动状态徽标。 */
+  function launcherStatusBadge() {
+    if (state.settings.launcherStatus === 'unavailable') return { tone: 'error', label: '不可用' };
+    if (state.settings.launcherStatus === 'invalid') return { tone: 'error', label: '绑定已失效' };
+    if (state.settings.launcherError) return { tone: 'error', label: '操作失败' };
+    if (state.settings.launcherStatus === 'bound') return { tone: 'ready', label: '已绑定' };
+    if (state.settings.launcherStatus === 'canceled') return { tone: 'neutral', label: '已取消' };
+    return { tone: 'neutral', label: '未绑定' };
+  }
+
+  /**
+   * 执行互斥的启动器桥调用，按 IPC 信封更新面板并向调用方报告失败。
+   * @param {'status'|'bind'|'open'|'unbind'} action 桌面桥方法。
+   * @returns {Promise<Object|undefined>} 桥回执，忙时跳过重复操作。
+   */
+  async function runLauncherAction(action) {
+    const { settings } = state;
+    if (settings.launcherBusy) return;
+    settings.launcherBusy = action;
+    settings.launcherError = '';
+    try {
+      const launcher = globalThis.readnestDesktop?.launcher;
+      if (typeof launcher?.[action] !== 'function') throw new Error('桌面书架联动桥未就绪');
+      const response = await launcher[action]();
+      if (response?.ok === false) throw new Error(`${response.code}：${response.message}`);
+      const receipt = response?.value;
+      if (response?.ok !== true || typeof receipt?.state !== 'string') {
+        throw new Error('invalid-response：书架联动桥未返回有效回执');
+      }
+      if (action === 'open') {
+        if (receipt.opened !== true) throw new Error('launcher-open-failed：系统浏览器未能打开书架。');
+        showToast('已打开书架');
+      } else if (action !== 'bind' || receipt.state !== 'canceled') {
+        settings.launcherStatus = receipt.state;
+        if (receipt.code && receipt.message) settings.launcherError = `${receipt.code}：${receipt.message}`;
+      }
+      return receipt;
+    } catch (error) {
+      if (action === 'status') settings.launcherStatus = 'unavailable';
+      settings.launcherError = error?.code ? `${error.code}：${error.message}` : error?.message || String(error);
+      throw error;
+    } finally {
+      settings.launcherBusy = '';
+    }
   }
 
   /**
@@ -2217,6 +2285,10 @@ export function createSettingsActions(options) {
     testCloudSyncSettings,
     refreshWorkspaceStatus,
     vaultStatusBadge,
+    launcherStatusBadge,
+    bindLauncher: safe(() => runLauncherAction('bind')),
+    openLauncher: safe(() => runLauncherAction('open')),
+    unbindLauncher: safe(() => runLauncherAction('unbind')),
     bindWorkspaceDirectory,
     backupWorkspaceNow,
     unbindWorkspaceDirectory,

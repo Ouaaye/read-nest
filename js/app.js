@@ -103,7 +103,7 @@ import {
   persistSetting,
   deepToRaw,
   createSettingsUiState,
-  createSettingsActions,
+  createSettingsActions, resolveLauncherSettingsTemplate,
   createSettingsDialogGuard,
   createCustomFontController,
   createSkillSettingsActions,
@@ -768,7 +768,7 @@ export async function bootstrap() {
   // ───────────── Vue 应用 ─────────────
 
   const app = createApp({
-    template: APP_TEMPLATE,
+    template: resolveLauncherSettingsTemplate(APP_TEMPLATE),
     setup() {
       readerSessionController = createReaderSessionRuntime({
         state, db, lifecycleManager, persistence: persistenceCoordinator,
