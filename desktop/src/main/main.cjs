@@ -206,7 +206,7 @@ async function openBridgeInRenderer(ticket) {
     const deadline = Date.now() + 15000;
     for (;;) {
         const ready = await window.webContents.executeJavaScript(
-            'typeof globalThis.__READNEST_BRIDGE_OPEN__ === function',
+            'typeof globalThis.__READNEST_BRIDGE_OPEN__ === "function"',
             true,
         ).catch(() => false);
         if (ready) {

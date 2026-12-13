@@ -15,6 +15,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
+import vm from 'node:vm';
 
 import { createBridgeOpenHost } from '../../src/renderer/bridge-open-host.mjs';
 import { parseBookFile } from '../../../js/core/file-importer.js';
@@ -40,6 +41,34 @@ const { COMMAND_TYPES } = require('../../src/main/vault/vault-reducer.cjs');
 const REPO_ROOT = fileURLToPath(new URL('../../../', import.meta.url));
 const FIXED_NOW = Date.parse('2026-12-13T00:00:00.000Z');
 const SILENT_LOGGER = { log() {}, error() {} };
+const MAIN_SOURCE_PATH = path.join(REPO_ROOT, 'desktop', 'src', 'main', 'main.cjs');
+const TICKET_PLACEHOLDER = '__READNEST_TICKET__';
+
+/** @type {{probeSource: string, invokeSource: string}|null} 从 Main 源码抽取的注入串缓存。 */
+let cachedInjectedScripts = null;
+
+/**
+ * 读取 Main 实际下发给 `executeJavaScript` 的两段字符串，供测试做真实 JS 解析。
+ * 探测串按源码里的字符串字面量取原值；票据模板只把 `${...}` 插值替换成占位标识符，
+ * 票据数据永远不进入代码位置。结构缺失时直接失败，避免桩静默空转。
+ * @returns {{probeSource: string, invokeSource: string}} 就绪探测表达式与票据调用表达式。
+ */
+function loadMainBridgeInjectedScripts() {
+    if (cachedInjectedScripts) return cachedInjectedScripts;
+    const source = fs.readFileSync(MAIN_SOURCE_PATH, 'utf8');
+    const probeLiteral = /executeJavaScript\(\s*('(?:[^'\\]|\\.)*')\s*,\s*true,?\s*\)/.exec(source);
+    assert.ok(probeLiteral, 'main.cjs 缺少 open 就绪探测注入串');
+    const probeSource = vm.runInNewContext(probeLiteral[1]);
+    assert.equal(typeof probeSource, 'string', '探测注入串必须是字符串字面量');
+    assert.ok(probeSource.includes('__READNEST_BRIDGE_OPEN__'), '探测注入串未指向 open 宿主');
+    const invokeLiteral = /executeJavaScript\(\s*(`(?:[^`\\]|\\.)*`)\s*,\s*true\s*\)/.exec(source);
+    assert.ok(invokeLiteral, 'main.cjs 缺少 open 票据注入模板');
+    const invokeSource = invokeLiteral[1].slice(1, -1).replace(/\$\{[^{}]*\}/g, TICKET_PLACEHOLDER);
+    assert.ok(invokeSource.includes(TICKET_PLACEHOLDER), '票据模板未找到插值占位');
+    assert.ok(!invokeSource.includes('${'), '票据模板仍有未替换的插值表达式');
+    cachedInjectedScripts = { probeSource, invokeSource };
+    return cachedInjectedScripts;
+}
 
 // file-importer 只在浏览器里跑 DOM 解析；这里补最小查询方法，不引入 jsdom。
 const sampleDocument = new DOMParser().parseFromString('<a/>', 'application/xml');
@@ -251,6 +280,11 @@ async function makeRuntime({ store, sourceDir, sourcePath, mailboxRoot, failOpen
         setShelf: () => {},
         showToast: () => {},
     });
+    const { probeSource, invokeSource } = loadMainBridgeInjectedScripts();
+    const openHostContext = vm.createContext({ hostHandle: host.handle });
+    vm.runInContext('globalThis.__READNEST_BRIDGE_OPEN__ = globalThis.hostHandle;', openHostContext);
+    const probeScript = new vm.Script(probeSource, { filename: 'main.cjs#open-ready-probe' });
+    const invokeScript = new vm.Script(invokeSource, { filename: 'main.cjs#open-ticket-invoke' });
     const openAction = createBridgeOpenAction({
         store,
         vaultFs,
@@ -258,7 +292,15 @@ async function makeRuntime({ store, sourceDir, sourcePath, mailboxRoot, failOpen
         importFlow,
         openInRenderer: async (ticket) => {
             tickets.push(ticket);
-            return host.handle(ticket);
+            // 按 Main 的真实字符串通道执行：两段注入串先经 JS 解析，再在渲染侧上下文里求值。
+            const ready = probeScript.runInContext(openHostContext, { timeout: 1000 });
+            if (ready !== true) throw new Error('渲染侧开书宿主未就绪。');
+            openHostContext[TICKET_PLACEHOLDER] = ticket;
+            try {
+                return await invokeScript.runInContext(openHostContext, { timeout: 1000 });
+            } finally {
+                delete openHostContext[TICKET_PLACEHOLDER];
+            }
         },
         forbiddenRoots: () => [store.vaultRoot()],
         fs,
@@ -279,6 +321,12 @@ async function makeRuntime({ store, sourceDir, sourcePath, mailboxRoot, failOpen
     });
     return { vaultFs, registry, importFlow, parsedCalls, opened, tickets, mailbox, runner, sourcePath };
 }
+
+test('Main open 注入串可通过真实 JS 解析', () => {
+    const { probeSource, invokeSource } = loadMainBridgeInjectedScripts();
+    assert.doesNotThrow(() => new vm.Script(probeSource), `探测串语法错误：${probeSource}`);
+    assert.doesNotThrow(() => new vm.Script(invokeSource), `票据调用串语法错误：${invokeSource}`);
+});
 
 test('bridge open 四场景与样例契约', async (t) => {
     const root = makeTempDir(t, 'readnest-r022-open-vault-');
