@@ -7,7 +7,7 @@
  * `validateBackupManifest(value)`、`validateSnapshotConsistency(manifest, objects)`。
  * 输出：契约对象与 `{ ok: true, value } | { ok: false, reason }`。
  * 副作用：无；本模块不读写磁盘。
- * 边界：备份清单**派生时去掉去重回执**（`dedupe` 置空），且只登记闭包内的三类路径（清单/JSON 对象/阅读副本）；
+ * 边界：备份清单**派生时去掉去重回执**（`dedupe` 置空），只登记清单、JSON 对象、阅读副本和活动书封面；
  * 机器绑定、凭据、导出目录、暂存与恢复区文件不在闭包内，故不可能被登记；未知版本一律拒绝，不做兼容猜测。
  */
 
@@ -22,7 +22,8 @@ const { collectClosure, toPosixPath, classifyClosedPath } = require('../vault/va
 const BACKUP_FORMAT = 'readnest-backup';
 
 /** 备份契约版本；未知版本拒绝恢复。 */
-const BACKUP_VERSION = 1;
+const BACKUP_VERSION = 2;
+const LEGACY_BACKUP_VERSION = 1;
 
 /**
  * 把金库清单派生为备份清单：去掉机器性去重回执引用，其余字段原样保留。
@@ -98,7 +99,7 @@ function finalizeBackupHeader(header) {
 function validateBackupManifest(value) {
     if (!isPlainObject(value)) return { ok: false, code: 'backup-package-corrupt', reason: 'backup-not-object' };
     if (value.format !== BACKUP_FORMAT) return { ok: false, code: 'backup-package-corrupt', reason: 'backup-bad-format' };
-    if (value.backupVersion !== BACKUP_VERSION) {
+    if (value.backupVersion !== BACKUP_VERSION && value.backupVersion !== LEGACY_BACKUP_VERSION) {
         return { ok: false, code: 'backup-version-unsupported', reason: 'backup-version-unsupported' };
     }
     if (!isIsoTimestamp(value.createdAt)) return { ok: false, code: 'backup-package-corrupt', reason: 'backup-bad-created-at' };
@@ -156,24 +157,35 @@ function validateBackupManifest(value) {
  * @param {Object} manifest 已通过结构校验的清单。
  * @param {string} manifestSha256 清单摘要。
  * @param {Array<Object>} entries 契约中的条目。
- * @returns {{ok: true}|{ok: false, code: string, reason: string, detail?: Object}} 结果。
+ * @param {number} [backupVersion] 已校验的包版本，v1 允许未登记的封面。
+ * @returns {{ok: true, missingLegacyCovers: string[]}|{ok: false, code: string, reason: string, detail?: Object}} 结果。
  */
-function assertClosureMatchesManifest(manifest, manifestSha256, entries) {
+function assertClosureMatchesManifest(manifest, manifestSha256, entries, backupVersion = BACKUP_VERSION) {
     const { entries: expected, issues } = collectClosure(manifest, { manifestSha256 });
     if (issues.length > 0) {
         return { ok: false, code: 'backup-closure-incomplete', reason: 'closure-inconsistent', detail: { issues } };
     }
-    const actual = new Set(entries.map((entry) => entry.path));
-    const expectedPaths = new Set(expected.map((entry) => toPosixPath(entry.segments)));
-    const missing = [...expectedPaths].filter((path) => !actual.has(path));
-    const extra = [...actual].filter((path) => !expectedPaths.has(path));
+    const actual = new Map(entries.map((entry) => [entry.path, entry]));
+    const expectedByPath = new Map(expected.map((entry) => [toPosixPath(entry.segments), entry]));
+    const missing = [];
+    const missingLegacyCovers = [];
+    for (const [relativePath, entry] of expectedByPath) {
+        const listed = actual.get(relativePath);
+        if (!listed) {
+            if (entry.kind === 'cover' && backupVersion === LEGACY_BACKUP_VERSION) missingLegacyCovers.push(relativePath);
+            else missing.push(relativePath);
+        } else if (entry.kind === 'cover' && (listed.sha256 !== entry.sha256 || listed.bytes !== entry.bytes)) {
+            return { ok: false, code: 'backup-verify-failed', reason: 'closure-cover-ref-mismatch', detail: { path: relativePath } };
+        }
+    }
+    const extra = [...actual.keys()].filter((relativePath) => !expectedByPath.has(relativePath));
     if (missing.length > 0) {
         return { ok: false, code: 'backup-closure-incomplete', reason: 'closure-missing-entries', detail: { missing } };
     }
     if (extra.length > 0) {
         return { ok: false, code: 'backup-closure-incomplete', reason: 'closure-unreferenced-entries', detail: { extra } };
     }
-    return { ok: true };
+    return { ok: true, missingLegacyCovers };
 }
 
 /**

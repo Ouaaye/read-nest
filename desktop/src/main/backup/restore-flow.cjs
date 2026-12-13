@@ -5,7 +5,7 @@
  * 输入：`createRestoreFlow({ store, vaultFs, coalescer, importFlow, fs, now })`；
  * `previewRestore({ mode, packageDir })`、`executeRestore({ planId })`。
  * 输出：预览摘要（保留/跳过/将消失清单）与已提交结果；失败抛稳定码错误。
- * 副作用：读取备份包；把包内对象与阅读副本复制进金库暂存；经 `vault-store` 串行队列提交一次 `restoreSnapshot`。
+ * 副作用：读取备份包；把包内对象、阅读副本与封面复制进金库暂存；经 `vault-store` 串行队列提交一次 `restoreSnapshot`。
  * 边界：**绝不回拨 revision**——恢复清单由 `vault-reducer` 在当前 revision 上加一、parent 指向当前清单；
  * 旧写会话因 revision 变化自然失效，合并中的进度与待确认导入在切换前显式作废；
  * 提交前失败继续使用原快照（对象与清单都不替换）；包在预览后被换、当前 revision 变化都拒绝并要求重算；
@@ -22,7 +22,7 @@ const { VAULT_ERROR_CODES, createVaultError } = require('../vault/vault-errors.c
 const { jsonObjectSegments } = require('../vault/vault-paths.cjs');
 const { COMMAND_TYPES } = require('../vault/vault-reducer.cjs');
 const { sha256Hex } = require('../vault/vault-fs.cjs');
-const { collectClosure } = require('../vault/vault-closure.cjs');
+const { collectClosure, toPosixPath } = require('../vault/vault-closure.cjs');
 const { readBackupPackage, BACKUP_FILE_NAME } = require('./backup-package.cjs');
 const { createCopyTools } = require('./backup-copy.cjs');
 
@@ -301,13 +301,17 @@ function createRestoreFlow({
 
     /**
      * 提交前闭包预演：投影清单引用的每一份文件都必须已在金库，或即将由本计划发布/复制。
-     * @param {{root: string, projected: Object, objectsToPublish: Array<Object>, filesToStage: Array<Object>}} options 参数。
-     * @returns {void}
+     * @param {{root: string, material: Object, pkg: Object}} options 参数。
+     * @returns {{coversToStage: Array<Object>, warnings: Array<Object>}} 封面暂存物料与 v1 缺封面告警。
      * @throws {Error} 投影闭包缺口或自身不自洽时抛 `backup-closure-incomplete`。
      */
-    function assertProjectedClosure({ root, projected, objectsToPublish, filesToStage }) {
+    function assertProjectedClosure({ root, material, pkg }) {
+        const { projected, objectsToPublish, filesToStage } = material;
         const availableJson = new Set(objectsToPublish.map((object) => object.sha256));
         const availableSources = new Set(filesToStage.map((ref) => `${ref.sha256}:${ref.format}`));
+        const legacyMissing = new Set(pkg.missingLegacyCovers);
+        const missing = [];
+        const coversToStage = [];
         const projection = { ...projected, dedupe: [] };
         const closure = collectClosure(projection, {});
         if (closure.issues.length > 0) {
@@ -316,13 +320,32 @@ function createRestoreFlow({
         for (const entry of closure.entries) {
             if (entry.kind === 'json' && availableJson.has(entry.sha256)) continue;
             if (entry.kind === 'source' && availableSources.has(`${entry.sha256}:${entry.format}`)) continue;
-            if (!vaultFs.pathExists(path.join(root, ...entry.segments))) {
-                throw createVaultError(VAULT_ERROR_CODES.BACKUP_CLOSURE_INCOMPLETE, '投影清单引用的文件既不在金库也不在备份包内。', {
-                    kind: entry.kind,
+            if (entry.kind === 'cover' && pkg.coversBySha.has(entry.sha256)) {
+                coversToStage.push({
                     sha256: entry.sha256,
+                    bytes: entry.bytes,
+                    fileName: entry.segments[2],
+                    packagePath: pkg.coversBySha.get(entry.sha256),
                 });
+                continue;
             }
+            if (vaultFs.pathExists(path.join(root, ...entry.segments))) continue;
+            const relativePath = toPosixPath(entry.segments);
+            if (entry.kind === 'cover' && legacyMissing.has(relativePath)) {
+                missing.push(relativePath);
+                continue;
+            }
+            throw createVaultError(VAULT_ERROR_CODES.BACKUP_CLOSURE_INCOMPLETE, '投影清单引用的文件既不在金库也不在备份包内。', {
+                kind: entry.kind,
+                sha256: entry.sha256,
+            });
         }
+        const warnings = missing.length === 0 ? [] : [{
+            code: 'backup-v1-missing-covers',
+            message: `此 v1 备份缺少 ${missing.length} 个封面对象，受影响书籍恢复后将按无封面显示。`,
+            paths: missing,
+        }];
+        return { coversToStage, warnings };
     }
 
     /**
@@ -353,12 +376,7 @@ function createRestoreFlow({
             included: classification.included,
             includedVersions: classification.includedVersions,
         });
-        assertProjectedClosure({
-            root,
-            projected: material.projected,
-            objectsToPublish: material.objectsToPublish,
-            filesToStage: material.filesToStage,
-        });
+        const { coversToStage, warnings } = assertProjectedClosure({ root, material, pkg });
 
         const projected = dedupeBooks(material.projected.books);
         if (projected.duplicates.length > 0) {
@@ -388,10 +406,15 @@ function createRestoreFlow({
             objectsToPublish: material.objectsToPublish,
             sourcesToPublish: material.sourcesToPublish,
             filesToStage: material.filesToStage,
+            coversToStage,
+            warnings,
             createdAt: now(),
         };
         rememberPlan(plan);
 
+        const modeNote = mode === 'overwrite'
+            ? '全量覆盖：活动阅读域、设置与归档以备份快照为准；机器配置不替换；备份后的进度与笔记不保留。'
+            : '保留现有，只补缺失：冲突条目一律跳过，不取较新进度、不逐字段合并。';
         return {
             planId: plan.planId,
             mode,
@@ -403,9 +426,8 @@ function createRestoreFlow({
             willReplace: mode === 'overwrite' ? currentManifest.books.length : 0,
             dropped,
             skipped: classification.skipped,
-            notes: mode === 'overwrite'
-                ? '全量覆盖：活动阅读域、设置与归档以备份快照为准；机器配置不替换；备份后的进度与笔记不保留。'
-                : '保留现有，只补缺失：冲突条目一律跳过，不取较新进度、不逐字段合并。',
+            notes: [modeNote, ...warnings.map(({ message }) => message)].join('\n'),
+            warnings: clone(warnings),
             counts: {
                 books: material.projected.books.length,
                 archives: material.projected.archives.length,
@@ -470,19 +492,31 @@ function createRestoreFlow({
         const operationId = `op_${randomBytes(12).toString('hex')}`;
         const stagingDir = store.createOperationStaging(operationId);
         const preStagedSources = [];
+        const preStagedCovers = [];
+
+        /**
+         * @param {Object} ref 待复制的包内二进制对象引用。
+         * @param {string} fileName 暂存文件名。
+         * @returns {{stagedPath: string, sha256: string, bytes: number}} 已验证的暂存物料。
+         */
+        function stageBinary(ref, fileName) {
+            const stagedPath = path.join(stagingDir, fileName);
+            copyTools.copyFileVerified({
+                sourcePath: ref.packagePath,
+                targetPath: stagedPath,
+                expectedSha256: ref.sha256,
+                expectedBytes: ref.bytes,
+                code: VAULT_ERROR_CODES.BACKUP_PACKAGE_CHANGED,
+            });
+            return { stagedPath, sha256: ref.sha256, bytes: ref.bytes };
+        }
+
         try {
             // 二次核验 B：从包复制到暂存，复制原语逐块比对摘要并独立重摘目标，等于对每个文件再摘一次。
             for (const ref of plan.filesToStage) {
-                const stagedPath = path.join(stagingDir, `${ref.sha256}.${ref.format}`);
-                copyTools.copyFileVerified({
-                    sourcePath: ref.packagePath,
-                    targetPath: stagedPath,
-                    expectedSha256: ref.sha256,
-                    expectedBytes: ref.bytes,
-                    code: VAULT_ERROR_CODES.BACKUP_PACKAGE_CHANGED,
-                });
-                preStagedSources.push({ stagedPath, sha256: ref.sha256, bytes: ref.bytes, format: ref.format });
+                preStagedSources.push({ ...stageBinary(ref, `${ref.sha256}.${ref.format}`), format: ref.format });
             }
+            for (const ref of plan.coversToStage) preStagedCovers.push(stageBinary(ref, ref.fileName));
 
             // 旧写会话失效：合并中的进度与待确认导入在切换前作废，等待者收到明确失败。
             if (coalescer && typeof coalescer.discardAll === 'function') {
@@ -511,6 +545,7 @@ function createRestoreFlow({
                     skipped: [],
                 },
                 preStagedSources,
+                preStagedCovers,
                 stagingDir,
             });
             plans.delete(planId);
@@ -519,6 +554,7 @@ function createRestoreFlow({
                 revision: committed.revision,
                 manifestSha256: committed.manifestSha256,
                 counts: committed.result,
+                warnings: plan.warnings,
             };
         } catch (error) {
             if (error?.notCommitted) vaultFs.removeQuietly(stagingDir);

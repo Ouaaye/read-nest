@@ -124,6 +124,15 @@ function sourceObjectSegments(sourceSha256, format) {
 }
 
 /**
+ * @param {string} sha256 封面字节摘要。
+ * @returns {string[]} 内容寻址的封面相对路径段。
+ * @throws {Error} 摘要非法时抛 `invalid-argument`。
+ */
+function coverSegments(sha256) {
+    return [VAULT_LAYOUT.OBJECTS_DIR, 'cover', `${assertSha256Hex(sha256, 'coverSha256')}.jpg`];
+}
+
+/**
  * 校验一段受控相对路径并返回绝对路径。
  *
  * 逐段只读探测：符号链接/重解析点拒绝；`realpath` 与拼接结果不一致视为路径别名拒绝；
@@ -194,5 +203,6 @@ module.exports = {
     manifestSegments,
     jsonObjectSegments,
     sourceObjectSegments,
+    coverSegments,
     resolveInsideVault,
 };

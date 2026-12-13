@@ -20,11 +20,11 @@ const { randomBytes } = require('node:crypto');
 const { VAULT_ERROR_CODES, createVaultError, isVaultError } = require('./vault-errors.cjs');
 const {
     VAULT_SCHEMA_VERSION,
-    VAULT_LAYOUT,
     resolveVaultPaths,
     manifestSegments,
     jsonObjectSegments,
     sourceObjectSegments,
+    coverSegments,
     assertSha256Hex,
     resolveInsideVault,
 } = require('./vault-paths.cjs');
@@ -41,16 +41,6 @@ const MAX_READ_CHUNK_BYTES = 8 * 1024 * 1024;
 
 /** 封面对象允许回读的图片类型；旧记录缺字段时按 jpeg 兼容。 */
 const COVER_MIME_TYPES = Object.freeze(['image/jpeg', 'image/png', 'image/webp', 'image/gif']);
-
-/**
- * 封面对象相对路径段：内容寻址的独立对象类，只接受 64 位摘要，
- * 不接受调用方路径或格式名，避免借封面读通道越出金库。
- * @param {string} sha256 封面字节摘要。
- * @returns {string[]} `objects/cover/<sha256>.jpg` 相对路径段。
- */
-function coverObjectSegments(sha256) {
-    return [...VAULT_LAYOUT.OBJECTS_DIR.split(path.sep), 'cover', `${assertSha256Hex(sha256, 'coverSha256')}.jpg`];
-}
 
 /**
  * @returns {string} 新建金库实例标识；不是书籍主键，书与记录的身份仍由内容指纹与 recordId 决定。
@@ -164,8 +154,8 @@ function createVaultStore({
         for (const ref of checked.dedupe) readJsonObject(ref);
         if (checked.settings) readJsonObject(checked.settings);
         for (const entry of checked.archives) readJsonObject(entry.record);
-        // JSON 对象已逐份解析校验；这里只补阅读副本的缺失/摘要核验，避免整份清单再哈希一遍。
-        verifyManifestClosure({ root, manifest: checked, vaultFs, kinds: ['source'] });
+        // JSON 对象已逐份校验；这里只核验阅读副本。缺封面（如 v1 恢复）由封面读取路径降级。
+        verifyManifestClosure({ root, manifest: checked, vaultFs, kinds: ['source'], fs });
     }
 
     /**
@@ -317,7 +307,7 @@ function createVaultStore({
 
     /**
      * 执行一条写命令（队列内串行）。
-     * @param {{type: string, operationId: string, expectedRevision: number, payload?: Object, preStagedSources?: Array<Object>, stagingDir?: string}} command 命令。
+     * @param {{type: string, operationId: string, expectedRevision: number, payload?: Object, preStagedSources?: Array<Object>, preStagedCovers?: Array<Object>, stagingDir?: string}} command 命令。
      * @returns {Promise<{revision: number, manifestSha256: string, operationId: string, result: Object}>} 已提交结果。
      * @throws {Error} 冲突、故障、停写或提交失败时抛稳定码错误。
      */
@@ -328,7 +318,7 @@ function createVaultStore({
     }
 
     /**
-     * @param {{type: string, operationId: string, expectedRevision: number, payload?: Object, preStagedSources?: Array<Object>, stagingDir?: string}} command 命令。
+     * @param {{type: string, operationId: string, expectedRevision: number, payload?: Object, preStagedSources?: Array<Object>, preStagedCovers?: Array<Object>, stagingDir?: string}} command 命令。
      * @returns {Promise<Object>} 已提交结果。
      */
     async function executeCommand(command) {
@@ -414,7 +404,7 @@ function createVaultStore({
                 })),
                 ...preStagedCovers.map((cover) => ({
                     stagedPath: cover.stagedPath,
-                    segments: coverObjectSegments(cover.sha256),
+                    segments: coverSegments(cover.sha256),
                     sha256: cover.sha256,
                     bytes: cover.bytes,
                 })),
@@ -562,7 +552,7 @@ function createVaultStore({
             throw createVaultError(VAULT_ERROR_CODES.SOURCE_OBJECT_MISSING, '该记录未登记封面对象。', { recordId });
         }
         const sha256 = assertSha256Hex(cover.sha256, 'coverObject.sha256');
-        const target = resolveInsideVault(root, coverObjectSegments(sha256));
+        const target = resolveInsideVault(root, coverSegments(sha256));
         if (!exists(target)) {
             throw createVaultError(VAULT_ERROR_CODES.SOURCE_OBJECT_MISSING, '封面对象缺失。', { recordId, sha256 });
         }

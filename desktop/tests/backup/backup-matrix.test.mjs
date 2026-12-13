@@ -4,7 +4,7 @@
  * 损坏对象、缺文件、未知版本、重复路径、越界/重解析点、确认后 revision 变化、源包被换。
  *
  * 运行：`node --test desktop/tests/backup/backup-matrix.test.mjs`（真机轮执行）。
- * 边界：全部使用临时目录与伪造金库（直接走 `vault-commit` 提交层，绕开沙箱无法执行的 Windows 卷查询），
+ * 边界：全部使用临时目录，封面用例走 `vault-store` 并注入卷准入，其余直接走 `vault-commit` 提交层；
  * 绝不写真实金库（`my-reading-data`）、用户书库或云同步目录。
  */
 
@@ -20,15 +20,15 @@ const require = createRequire(import.meta.url);
 const { createVaultFs, sha256Hex } = require('../../src/main/vault/vault-fs.cjs');
 const { createVaultCommitter } = require('../../src/main/vault/vault-commit.cjs');
 const { applyCommand, COMMAND_TYPES } = require('../../src/main/vault/vault-reducer.cjs');
-const { manifestSegments } = require('../../src/main/vault/vault-paths.cjs');
+const { coverSegments, manifestSegments } = require('../../src/main/vault/vault-paths.cjs');
 const { createBackupFlow } = require('../../src/main/backup/backup-flow.cjs');
 const { createRestoreFlow } = require('../../src/main/backup/restore-flow.cjs');
 const { readBackupPackage } = require('../../src/main/backup/backup-package.cjs');
 const { createCopyTools } = require('../../src/main/backup/backup-copy.cjs');
 const { assertBackupDestination, backupDirectoryName } = require('../../src/main/backup/backup-paths.cjs');
-const { buildBackupHeader, finalizeBackupHeader, validateBackupManifest } = require('../../src/main/backup/backup-manifest.cjs');
+const { assertClosureMatchesManifest, buildBackupHeader, finalizeBackupHeader, validateBackupManifest } = require('../../src/main/backup/backup-manifest.cjs');
 const { createProgressCoalescer } = require('../../src/main/progress-coalescer.cjs');
-const { createVaultId } = require('../../src/main/vault/vault-store.cjs');
+const { createVaultId, createVaultStore } = require('../../src/main/vault/vault-store.cjs');
 
 const NOW = () => '2026-12-09T01:00:00.000Z';
 const DIGEST = (text) => crypto.createHash('sha256').update(text).digest('hex');
@@ -179,6 +179,139 @@ async function initializedVault() {
     return vault;
 }
 
+/**
+ * 在测试目录内创建可重开的真实 store，只注入卷准入判定。
+ * @param {string} parent 测试专用根目录。
+ * @param {string} name 金库目录名。
+ * @returns {Object} 已绑定的金库。
+ */
+function openCoverTestVault(parent, name) {
+    const root = path.join(parent, name);
+    fs.mkdirSync(root, { recursive: true });
+    const store = createVaultStore({
+        now: NOW,
+        inspectCandidate: (root) => ({ ok: true, root, state: fs.existsSync(path.join(root, 'vault.json')) ? 'ready' : 'empty' }),
+    });
+    const bound = store.bind({ root, appDataRoot: path.join(parent, 'app') });
+    assert.equal(bound.ok, true, bound.message);
+    return store;
+}
+
+/** @param {import('node:test').TestContext} t 测试上下文。 @returns {Promise<Object>} 带共享封面的完整备份。 */
+async function makeCoverBackup(t) {
+    const parent = makeTempRoot('readnest-cover-backup-');
+    t.after(() => fs.rmSync(parent, { recursive: true, force: true }));
+    const store = openCoverTestVault(parent, 'source');
+    const vaultFs = createVaultFs();
+    const coverData = Buffer.from('ffd8ffe000104a46494600010100000100010000ffd9', 'hex');
+    const cover = { sha256: sha256Hex(coverData), bytes: coverData.length, mimeType: 'image/jpeg' };
+    const segments = coverSegments(cover.sha256);
+    try {
+        await store.initialize();
+        for (const title of ['First', 'Second']) {
+            const book = makeBook(store.vaultRoot(), { body: `${title} body`, title, slot: `${title.toLowerCase()}|txt`, tag: title });
+            const stagedCover = path.join(book.stagingDir, segments[2]);
+            fs.writeFileSync(stagedCover, coverData);
+            await store.runCommand({
+                type: COMMAND_TYPES.IMPORT_RECORD,
+                operationId: `op_import_${title.toLowerCase()}`,
+                expectedRevision: store.currentRevision(),
+                payload: { record: { ...book.record, coverObject: cover } },
+                preStagedSources: [{ stagedPath: book.stagedPath, ...book.record.source }],
+                preStagedCovers: [{ stagedPath: stagedCover, sha256: cover.sha256, bytes: cover.bytes }],
+                stagingDir: book.stagingDir,
+            });
+        }
+        const destinationRoot = path.join(parent, 'backups');
+        fs.mkdirSync(destinationRoot);
+        const { packageDir } = await createBackupFlow({ store, vaultFs, now: NOW }).createBackup({ destinationRoot });
+        return { parent, packageDir, vaultFs, cover, segments };
+    } finally {
+        store.close();
+    }
+}
+
+test('v2 封面往返：共用封面入包一次，全量覆盖与只补缺失均可从新库回读', async (t) => {
+    const { parent, packageDir, vaultFs, cover, segments } = await makeCoverBackup(t);
+    const pkg = readBackupPackage({ fs, packageDir, copy: createCopyTools() });
+    assert.equal(pkg.header.backupVersion, 2);
+    assert.deepEqual(pkg.header.entries.filter((entry) => entry.path.startsWith('objects/cover/')), [
+        { path: segments.join('/'), sha256: cover.sha256, bytes: cover.bytes },
+    ]);
+
+    for (const mode of ['overwrite', 'merge-missing']) {
+        const store = openCoverTestVault(parent, mode);
+        try {
+            await store.initialize();
+            const flow = createRestoreFlow({ store, vaultFs, now: NOW });
+            const preview = flow.previewRestore({ mode, packageDir });
+            assert.deepEqual(preview.warnings, []);
+            await flow.executeRestore({ planId: preview.planId });
+
+            const books = store.readManifest().books;
+            assert.equal(books.length, 2);
+            assert.equal(sha256Hex(fs.readFileSync(path.join(store.vaultRoot(), ...segments))), cover.sha256);
+            for (const { recordId, versionId, coverObject } of books) {
+                assert.deepEqual(coverObject, cover);
+                assert.equal(sha256Hex(store.readCover({ recordId, versionId }).bytes), cover.sha256);
+            }
+        } finally {
+            store.close();
+        }
+    }
+});
+
+test('相同缺封面包：v2 拒绝，v1 告警恢复并在重开后保留封面引用', async (t) => {
+    const { parent, packageDir, vaultFs, cover, segments } = await makeCoverBackup(t);
+    const headerPath = path.join(packageDir, 'backup.json');
+    const pkg = readBackupPackage({ fs, packageDir, copy: createCopyTools() });
+    const header = pkg.header;
+    const relativePath = segments.join('/');
+    fs.rmSync(path.join(packageDir, ...segments));
+    header.entries = header.entries.filter((entry) => entry.path !== relativePath);
+    fs.writeFileSync(headerPath, JSON.stringify(finalizeBackupHeader(header)));
+
+    const sourceEntry = header.entries.find((entry) => entry.path.startsWith('objects/source/'));
+    const withoutSource = header.entries.filter((entry) => entry !== sourceEntry);
+    const missingSource = assertClosureMatchesManifest(pkg.manifest, pkg.manifestSha256, withoutSource, 1);
+    assert.deepEqual(missingSource.detail?.missing, [sourceEntry.path]);
+    const extraPath = coverSegments('f'.repeat(64)).join('/');
+    const withExtra = [...header.entries, { path: extraPath, bytes: cover.bytes, sha256: 'f'.repeat(64) }];
+    const extraCover = assertClosureMatchesManifest(pkg.manifest, pkg.manifestSha256, withExtra, 1);
+    assert.deepEqual(extraCover.detail?.extra, [extraPath]);
+
+    const store = openCoverTestVault(parent, 'legacy-target');
+    try {
+        await store.initialize();
+        const flow = createRestoreFlow({ store, vaultFs, now: NOW });
+        const preview = () => flow.previewRestore({ mode: 'overwrite', packageDir });
+        assert.throws(preview, (error) => error.code === 'backup-closure-incomplete' && error.detail.missing.includes(relativePath));
+        fs.writeFileSync(headerPath, JSON.stringify(finalizeBackupHeader({ ...header, backupVersion: 1 })));
+        const plan = preview();
+        assert.match(plan.notes, /v1 备份缺少.*封面/);
+        assert.equal(plan.warnings[0].code, 'backup-v1-missing-covers');
+        assert.deepEqual(plan.warnings[0].paths, [relativePath]);
+        const result = await flow.executeRestore({ planId: plan.planId });
+        assert.deepEqual(result.warnings, plan.warnings);
+        assert.equal(fs.existsSync(path.join(store.vaultRoot(), ...segments)), false);
+    } finally {
+        store.close();
+    }
+
+    const reopened = openCoverTestVault(parent, 'legacy-target');
+    try {
+        assert.equal(reopened.status().state, 'ready');
+        const books = reopened.readManifest().books;
+        assert.equal(books.length, 2);
+        for (const { recordId, versionId, coverObject } of books) {
+            assert.deepEqual(coverObject, cover);
+            assert.throws(() => reopened.readCover({ recordId, versionId }), (error) => error.code === 'source-object-missing');
+        }
+    } finally {
+        reopened.close();
+    }
+});
+
 test('不同字节 / 删除原件：备份后从包恢复到空库，阅读副本与进度可读', async () => {
     const vault = await initializedVault();
     const book = makeBook(vault.vaultRoot(), { body: 'version one body', title: 'Book One', slot: 'book one|txt', tag: 'v1' });
@@ -305,13 +438,13 @@ test('缺文件：删掉闭包中一个文件后以闭包不完整拒绝', async
     );
 });
 
-test('未知版本：backupVersion 不是 1 时以 backup-version-unsupported 拒绝', async () => {
+test('未知版本：backupVersion 为 3 时以 backup-version-unsupported 拒绝', async () => {
     const vault = await initializedVault();
     const backupFlow = createBackupFlow({ store: vault, vaultFs: vault.vaultFs, now: NOW });
     const backup = await backupFlow.createBackup({ destinationRoot: makeTempRoot('readnest-dest-') });
     const backupPath = path.join(backup.packageDir, 'backup.json');
     const header = JSON.parse(fs.readFileSync(backupPath, 'utf8'));
-    fs.writeFileSync(backupPath, `${JSON.stringify({ ...header, backupVersion: 2 }, null, 2)}\n`);
+    fs.writeFileSync(backupPath, `${JSON.stringify({ ...header, backupVersion: 3 }, null, 2)}\n`);
     assert.throws(
         () => readBackupPackage({ fs, packageDir: backup.packageDir, copy: createCopyTools() }),
         (error) => error.code === 'backup-version-unsupported',
@@ -479,7 +612,7 @@ test('契约骨架：buildBackupHeader 产出 format/backupVersion/source/snapsh
     });
     const finalized = finalizeBackupHeader(header);
     assert.equal(finalized.format, 'readnest-backup');
-    assert.equal(finalized.backupVersion, 1);
+    assert.equal(finalized.backupVersion, 2);
     assert.equal(finalized.source.vaultId, 'vlt_contract');
     assert.equal(finalized.source.revision, 3);
     assert.equal(finalized.excluded.machineReceipts, 0);

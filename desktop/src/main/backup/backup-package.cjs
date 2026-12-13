@@ -4,10 +4,10 @@
  * 逐文件大小与 SHA-256、清单结构、引用闭包与快照一致性。
  *
  * 输入：`readBackupPackage({ fs, packageDir, copy, allowPartial })`；`copy.hashFileAt` 逐块校验、`copy.readFileVerified` 读 JSON。
- * 输出：`{ header, manifest, manifestSha256, manifestText, objects, sourcePaths, fingerprint }` 或抛稳定码错误。
+ * 输出：已核验的清单、JSON 对象、副本与封面路径索引、v1 缺封面列表及包指纹，或抛稳定码错误。
  * 副作用：只读文件并计算摘要；不写任何字节、不改包内容。
  * 边界：包是明文与不可信的：任何未知顶层目录、未知文件、符号链接/重解析点、多余项、缺失项、
- * 摘要不符或闭包不一致都拒绝；坏包一律不恢复，不做「尽力修一下」的降级。
+ * 摘要不符或闭包不一致都拒绝；v1 仅允许清单引用的封面未登记在包内。
  */
 
 'use strict';
@@ -191,19 +191,33 @@ function readBackupPackage({ fs = nodeFs, packageDir, copy, allowPartial = false
             dedupe: manifest.dedupe.length,
         });
     }
-    const closure = assertClosureMatchesManifest(manifest, header.snapshot.manifestSha256, header.entries);
+    const closure = assertClosureMatchesManifest(manifest, header.snapshot.manifestSha256, header.entries, header.backupVersion);
     if (!closure.ok) {
         throw createVaultError(closure.code, '备份清单引用闭包不完整。', closure.detail);
     }
 
     const objects = new Map();
     const objectData = new Map();
+    const sourcesBySha = new Map();
+    const coversBySha = new Map();
     for (const entry of header.entries) {
         const classified = classifyClosedPath(entry.path);
-        if (!classified.ok || classified.kind === 'source') continue;
+        const packagePath = fileMap.get(entry.path);
+        if (classified.kind === 'source') {
+            sourcesBySha.set(entry.sha256, {
+                packagePath,
+                bytes: entry.bytes,
+                format: path.extname(classified.segments[2]).slice(1),
+            });
+            continue;
+        }
+        if (classified.kind === 'cover') {
+            coversBySha.set(entry.sha256, packagePath);
+            continue;
+        }
         const bytes = copy.readFileVerified({
             fs,
-            filePath: fileMap.get(entry.path),
+            filePath: packagePath,
             expectedSha256: entry.sha256,
             expectedBytes: entry.bytes,
             code: VAULT_ERROR_CODES.BACKUP_VERIFY_FAILED,
@@ -242,18 +256,6 @@ function readBackupPackage({ fs = nodeFs, packageDir, copy, allowPartial = false
         slots.add(record.conflictSlot);
     }
 
-    const sourcesBySha = new Map();
-    for (const entry of header.entries) {
-        const classified = classifyClosedPath(entry.path);
-        if (classified.ok && classified.kind === 'source') {
-            sourcesBySha.set(entry.sha256, {
-                packagePath: fileMap.get(entry.path),
-                bytes: entry.bytes,
-                format: classified.segments[2].slice(classified.segments[2].lastIndexOf('.') + 1),
-            });
-        }
-    }
-
     return {
         header,
         manifest,
@@ -263,6 +265,8 @@ function readBackupPackage({ fs = nodeFs, packageDir, copy, allowPartial = false
         objects,
         objectData,
         sourcesBySha,
+        coversBySha,
+        missingLegacyCovers: closure.missingLegacyCovers,
         fingerprint: createHash('sha256').update(backupBytes).digest('hex'),
     };
 }

@@ -1,9 +1,9 @@
 /**
  * @module desktop/main/vault/vault-closure
- * @description 清单引用闭包：把一份已提交清单展开成「备份必须包含、启动必须核验」的唯一文件集合。
+ * @description 清单引用闭包：备份与启动核验共用的文件集合，启动可按种类核验。
  *
  * 输入：已通过 `validateManifest()` 结构校验的清单对象，以及可注入的文件系统门面。
- * 输出：`{ entries, sources }`——每项的规范相对路径段、种类（`json`/`source`）、摘要与字节数；
+ * 输出：`{ entries, sources, issues }`——每项的规范相对路径段、种类（`manifest`/`json`/`source`/`cover`）、摘要与字节数；
  * `verifyManifestClosure()` 在缺失/摘要不符/活动记录未登记副本引用时抛 `reference-broken`。
  * 副作用：`verifyManifestClosure()` 只读哈希既有文件；本模块不写任何字节。
  * 边界：闭包只由清单派生，**不从目录枚举推断**——金库里未被清单引用的对象不会进入备份，
@@ -20,11 +20,13 @@ const {
     manifestSegments,
     jsonObjectSegments,
     sourceObjectSegments,
+    coverSegments,
+    isSha256Hex,
     resolveInsideVault,
 } = require('../vault/vault-paths.cjs');
 
 /** 闭包项种类。 */
-const CLOSURE_KINDS = Object.freeze(['manifest', 'json', 'source']);
+const CLOSURE_KINDS = Object.freeze(['manifest', 'json', 'source', 'cover']);
 
 /**
  * @param {string} sha256 摘要。
@@ -56,7 +58,7 @@ function collectClosure(manifest, { manifestSha256 } = {}) {
     function push(item) {
         const key = item.segments.join('/');
         if (seen.has(key)) {
-            issues.push(`duplicate-closure-entry:${key}`);
+            if (item.kind !== 'cover') issues.push(`duplicate-closure-entry:${key}`);
             return;
         }
         seen.add(key);
@@ -82,25 +84,32 @@ function collectClosure(manifest, { manifestSha256 } = {}) {
             (ref) => ref.sha256 === record.source.sha256 && ref.format === record.source.format,
         );
         if (!referenced) issues.push(`record-source-unregistered:${record.recordId}`);
+        const cover = record.coverObject;
+        if (cover == null) continue;
+        if (!isSha256Hex(cover.sha256) || !Number.isSafeInteger(cover.bytes) || cover.bytes < 0) {
+            issues.push(`record-cover-invalid:${record.recordId}`);
+            continue;
+        }
+        push(closureEntry(cover.sha256, cover.bytes, 'cover', coverSegments(cover.sha256)));
     }
     return { entries, sources: manifest.sources, issues };
 }
 
 /**
  * 核验清单引用闭包在磁盘上完整且摘要一致。
- * @param {{root: string, manifest: Object, vaultFs: Object, manifestSha256?: string, kinds?: string[]}} options 核验参数；
+ * @param {{root: string, manifest: Object, vaultFs: Object, manifestSha256?: string, kinds?: string[], fs?: Object}} options 核验参数；
  * `kinds` 可限定只核验某几类（启动核验已单独解析过 JSON 对象，只需再核阅读副本）。
  * @returns {Array<Object>} 已核验的闭包项。
  * @throws {Error} 任一引用缺失、摘要不符、闭包自身重复或活动记录缺副本引用时抛 `reference-broken`。
  */
-function verifyManifestClosure({ root, manifest, vaultFs, manifestSha256, kinds }) {
+function verifyManifestClosure({ root, manifest, vaultFs, manifestSha256, kinds, fs }) {
     const { entries, issues } = collectClosure(manifest, { manifestSha256 });
     if (issues.length > 0) {
         throw createVaultError(VAULT_ERROR_CODES.REFERENCE_BROKEN, '清单引用闭包不自洽。', { issues });
     }
     const wanted = Array.isArray(kinds) ? entries.filter((entry) => kinds.includes(entry.kind)) : entries;
     for (const entry of wanted) {
-        const target = resolveInsideVault(root, entry.segments);
+        const target = resolveInsideVault(root, entry.segments, { fs });
         if (!vaultFs.pathExists(target)) {
             throw createVaultError(VAULT_ERROR_CODES.REFERENCE_BROKEN, '清单引用的文件缺失。', {
                 kind: entry.kind,
@@ -158,7 +167,7 @@ function classifyClosedPath(relativePath) {
         return { ok: false, reason: 'path-segment-invalid' };
     }
     const [top, second, third] = segments;
-    // 分段数与 `vault-paths.cjs` 的布局函数保持同一口径：清单 2 段、JSON 对象 3 段、阅读副本 3 段。
+    // 分段数与 `vault-paths.cjs` 的布局函数保持同一口径：清单 2 段、对象 3 段。
     if (segments.length === 2 && top === 'snapshots' && /^[0-9a-f]{64}\.json$/.test(second)) {
         return { ok: true, kind: 'manifest', segments };
     }
@@ -168,6 +177,9 @@ function classifyClosedPath(relativePath) {
     if (segments.length === 3 && top === 'objects' && second === 'source'
         && /^[0-9a-f]{64}\.(?:epub|mobi|azw3|txt|fb2|pdf)$/.test(third)) {
         return { ok: true, kind: 'source', segments };
+    }
+    if (segments.length === 3 && top === 'objects' && second === 'cover' && /^[0-9a-f]{64}\.jpg$/.test(third)) {
+        return { ok: true, kind: 'cover', segments };
     }
     return { ok: false, reason: 'path-outside-closure' };
 }
