@@ -85,6 +85,7 @@ export async function loadVaultBooks(vault = globalThis.readnestDesktop.vault) {
         // 桌面记录的位置是阅读器继续阅读的唯一事实；打开前映射回既有阅读状态字段。
         if (position) {
             if (typeof position.cfi === 'string') next.lastCfi = position.cfi;
+            if (Number.isSafeInteger(position.page) && position.page > 0) next.lastPage = position.page;
             if (Number.isInteger(position.index)) next.currentChapter = position.index;
             if (Number.isFinite(position.percent)) next.progress = position.percent;
         }
@@ -490,4 +491,132 @@ export async function rescanVaultChapters(vault = globalThis.readnestDesktop.vau
         operationId: createVaultOperationId('rescan'),
     }));
     return receipt;
+}
+
+/**
+ * 规整阅读位置对象，使其对齐 Main `SAVE_PROGRESS` 契约的 `position` 字段。
+ * 输入为渲染层 book / location 投影出的位置对象（流式含 cfi/index/percent，PDF 含 page/index/percent）。
+ * 无副作用；非对象且非 null 时抛错，禁止把非法位置写入金库。
+ *
+ * @param {Object|null|undefined} position 阅读位置对象
+ * @returns {Object|null} 规整后的 `position`，输入为 null 时返回 null。
+ */
+export function normalizeVaultPosition(position) {
+    if (position === null) return null;
+    if (!position || typeof position !== 'object' || Array.isArray(position)) {
+        throw new Error('阅读位置必须是对象或 null。');
+    }
+    const next = {};
+    if (typeof position.cfi === 'string' && position.cfi.trim()) {
+        next.cfi = position.cfi.trim();
+    }
+    const page = Number(position.page);
+    if (Number.isSafeInteger(page) && page > 0) {
+        next.page = page;
+    }
+    const index = Number(position.index);
+    if (Number.isSafeInteger(index) && index >= 0) {
+        next.index = index;
+    }
+    const percent = Number(position.percent);
+    if (Number.isFinite(percent)) {
+        next.percent = Math.min(100, Math.max(0, Math.round(percent * 10) / 10));
+    }
+    if (typeof position.title === 'string' && position.title.trim()) {
+        next.title = position.title.trim();
+    }
+    return next;
+}
+
+/**
+ * 提交阅读进度到 Main `SAVE_PROGRESS` 通道（Main 已内置 400ms coalescer，渲染层不再叠定时器）。
+ * 输入为金库桥、含 `recordId/versionId` 的书籍对象及待提交 `position`。
+ * 输出为 Main 返回的合并回执或 coalescer 提交结果。
+ * 副作用：调用 `vault.saveProgress` IPC。
+ * 边界：缺桥、缺身份、position 非法或 Main 返回失败时抛错，不伪装成功。
+ *
+ * @param {Object} [vault] 桌面金库桥
+ * @param {{recordId: string, versionId: string}} book 桌面书架记录
+ * @param {Object|null} position 规整前位置对象或 null
+ * @returns {Promise<Object>} Main 回执
+ */
+export async function saveVaultProgress(vault = globalThis.readnestDesktop?.vault, book, position) {
+    if (!vault || typeof vault.saveProgress !== 'function') {
+        throw new Error('当前环境不支持桌面金库进度写入。');
+    }
+    const recordId = book?.recordId;
+    const versionId = book?.versionId;
+    if (typeof recordId !== 'string' || !recordId || typeof versionId !== 'string' || !versionId) {
+        throw new Error('书籍缺少桌面记录键或版本 ID，无法写入进度。');
+    }
+    const normalizedPosition = normalizeVaultPosition(position);
+    return unwrap(await vault.saveProgress({
+        recordId,
+        versionId,
+        position: normalizedPosition,
+    }));
+}
+
+/**
+ * 立刻冲刷 Main 端阅读进度合并缓冲，确保退出/切书/关窗前进度落盘。
+ * 输出为 Main 返回的冲刷回执（`{ flushed: true }`）。
+ * 副作用：调用 `vault.flushProgress` IPC，触发未落盘的合并进度立刻提交。
+ * 边界：缺桥或 Main 冲刷失败时抛错，交调用方按错误边界收口。
+ *
+ * @param {Object} [vault] 桌面金库桥
+ * @returns {Promise<{flushed: boolean}>} Main 冲刷回执
+ */
+export async function flushVaultProgress(vault = globalThis.readnestDesktop?.vault) {
+    if (!vault || typeof vault.flushProgress !== 'function') {
+        throw new Error('当前环境不支持桌面金库进度冲刷。');
+    }
+    return unwrap(await vault.flushProgress());
+}
+
+/**
+ * 追加阅读时长日志到 Main `APPEND_LOG`（自动生成幂等 `op_log_*`）。
+ * 输入为金库桥、含 `recordId/versionId` 的书籍对象与本次会话 `{ seconds, endedAt, startedAt }`。
+ * 输出为 Main 返回的回执（含 `revision` 与 `result.segment`）。
+ * 副作用：调用 `vault.appendLog` IPC，向金库追加阅读日志分段。
+ * 边界：缺桥、缺身份、非正有限秒数或 Main 返回失败时抛错，不伪装成功。
+ *
+ * @param {Object} [vault] 桌面金库桥
+ * @param {{recordId: string, versionId: string}} book 桌面书架记录
+ * @param {{seconds: number, endedAt?: number|string, startedAt?: number|string}} session 阅读会话时长
+ * @returns {Promise<Object>} Main 回执
+ */
+export async function appendVaultLog(vault = globalThis.readnestDesktop?.vault, book, session = {}) {
+    if (!vault || typeof vault.appendLog !== 'function') {
+        throw new Error('当前环境不支持桌面金库阅读日志写入。');
+    }
+    const recordId = book?.recordId;
+    const versionId = book?.versionId;
+    if (typeof recordId !== 'string' || !recordId || typeof versionId !== 'string' || !versionId) {
+        throw new Error('书籍缺少桌面记录键或版本 ID，无法写入阅读日志。');
+    }
+    const seconds = Math.round(Number(session?.seconds) * 1000) / 1000;
+    if (!Number.isFinite(seconds) || seconds <= 0) {
+        throw new Error('阅读时长必须是正有限秒数。');
+    }
+    const rawEndedMs = typeof session?.endedAt === 'number'
+        ? session.endedAt
+        : Date.parse(String(session?.endedAt || ''));
+    const endedMs = Number.isFinite(rawEndedMs) && rawEndedMs > 0 ? Math.trunc(rawEndedMs) : Date.now();
+    const rawStartedMs = typeof session?.startedAt === 'number'
+        ? session.startedAt
+        : Date.parse(String(session?.startedAt || ''));
+    const startedMs = Number.isFinite(rawStartedMs) && rawStartedMs > 0
+        ? Math.trunc(rawStartedMs)
+        : Math.max(0, Math.round(endedMs - seconds * 1000));
+    const entry = {
+        startedAt: new Date(startedMs).toISOString(),
+        endedAt: new Date(endedMs).toISOString(),
+        seconds,
+    };
+    return unwrap(await vault.appendLog({
+        recordId,
+        versionId,
+        operationId: createVaultOperationId('log'),
+        entries: [entry],
+    }));
 }

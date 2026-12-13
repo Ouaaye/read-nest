@@ -41,6 +41,16 @@ export function createPersistenceCoordinator(context = {}) {
   const usesDesktopVault = typeof context.usesDesktopVault === 'function'
     ? Boolean(context.usesDesktopVault())
     : typeof globalThis.readnestDesktop?.vault?.status === 'function';
+  const loadVaultProgressFlusher = typeof context.loadVaultProgressFlusher === 'function'
+    ? context.loadVaultProgressFlusher
+    : async () => (await import('/vault-bookshelf.mjs')).flushVaultProgress;
+  let vaultProgressFlusherPromise = null;
+  function getVaultProgressFlusher() {
+    if (!vaultProgressFlusherPromise) {
+      vaultProgressFlusherPromise = Promise.resolve().then(loadVaultProgressFlusher);
+    }
+    return vaultProgressFlusherPromise;
+  }
   const windowObj = context.windowObj || globalThis.window || globalThis;
   const documentRef = context.document || windowObj?.document || globalThis.document;
   const syncOrchestrator = context.syncOrchestrator || null;
@@ -220,6 +230,7 @@ export function createPersistenceCoordinator(context = {}) {
     if (usesDesktopVault && snapshot && typeof snapshot === 'object') {
       persisted = { ...snapshot };
       delete persisted.notes;
+      // 段3a 期间 progress 与 readMinutes 仍随 saveBookNow 暂留 IndexedDB 副本，剥离归段3b 收尾。
     }
     await db.saveBook(persisted);
     stamps.set(book.id, book.updatedAt);
@@ -252,6 +263,15 @@ export function createPersistenceCoordinator(context = {}) {
   function flushSaves() {
     flushAIPersistence();
     void flushSettingsPersistence();
+    if (usesDesktopVault) {
+      // 退出/切书/关窗前冲刷 Main 进度合并缓冲，经 reportVaultCommit 暴露真实失败，不伪装成功。
+      Promise.resolve()
+        .then(() => getVaultProgressFlusher())
+        .then(flushVaultProgress => reportVaultCommit(() => flushVaultProgress(globalThis.readnestDesktop?.vault)))
+        .catch(error => {
+          console.warn('[persistence] 桌面进度冲刷失败', error);
+        });
+    }
     const pendingIds = [...saveTimers.keys()];
     for (const timer of saveTimers.values()) clearTimer(timer);
     saveTimers.clear();

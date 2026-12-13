@@ -15,13 +15,29 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const require = createRequire(import.meta.url);
+
+/** 只桩掉 `electron.dialog` 以加载真实 vault-ipc；不启动 Electron（同 vault-remove-book 先例）。 */
+function loadVaultIpc() {
+    const Module = require('node:module');
+    const originalLoad = Module._load;
+    Module._load = function patchedLoad(request, parent, isMain) {
+        if (request === 'electron') return { dialog: { showOpenDialog: async () => ({ canceled: true, filePaths: [] }) } };
+        return originalLoad.call(this, request, parent, isMain);
+    };
+    try {
+        return require('../../src/main/vault/vault-ipc.cjs');
+    } finally {
+        Module._load = originalLoad;
+    }
+}
+
 const {
     VAULT_CHANNELS,
     VAULT_CONFIG_KEY,
     persistVaultBinding,
     clearVaultBinding,
     registerVaultIpcHandlers,
-} = require('../../src/main/vault/vault-ipc.cjs');
+} = loadVaultIpc();
 const { MACHINE_CONFIG_SCHEMA_VERSION } = require('../../src/main/app-data-paths.cjs');
 
 const REPO_ROOT = fileURLToPath(new URL('../../../', import.meta.url));

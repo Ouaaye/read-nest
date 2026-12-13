@@ -27,17 +27,19 @@ function makeController() {
 }
 
 test('顶栏胶囊：桌面桥已绑定显示待命，未绑定显示未绑定', async (t) => {
+    // 桌面桥在场时文案取 DESKTOP_LABELS（R021 K3 修法契约①：未绑定/等待保存/保存中/已保存/保存失败；
+    // ④ 三处呈现允许文案差异，色语义必须一致），网页线才用 LABELS 的「本地待命 / 本地未绑定」。
     withDesktop(t, { vault: { status: async () => ok({ state: 'ready', revision: 3 }) } });
     const bound = makeController();
     await bound.ready;
     assert.equal(bound.viewModel.value.state, 'idle');
-    assert.equal(bound.viewModel.value.label, '本地待命');
+    assert.equal(bound.viewModel.value.label, '等待保存');
 
     globalThis.readnestDesktop = { vault: { status: async () => ok({ state: 'unbound', bound: false }) } };
     const unbound = makeController();
     await unbound.ready;
     assert.equal(unbound.viewModel.value.state, 'unbound');
-    assert.equal(unbound.viewModel.value.label, '本地未绑定');
+    assert.equal(unbound.viewModel.value.label, '未绑定');
 });
 
 test('顶栏胶囊：桥读取失败降级为未绑定，不伪装成功', async (t) => {

@@ -15,7 +15,23 @@ import { deepToRaw } from '../../../js/utils/raw.js';
 
 const require = createRequire(import.meta.url);
 const { createSourceRegistry } = require('../../src/main/source-registry.cjs');
-const { VAULT_CHANNELS: channels, registerVaultIpcHandlers } = require('../../src/main/vault/vault-ipc.cjs');
+
+/** 只桩掉 `electron.dialog` 以加载真实 vault-ipc；不启动 Electron（同 vault-remove-book 先例）。 */
+function loadVaultIpc() {
+    const Module = require('node:module');
+    const originalLoad = Module._load;
+    Module._load = function patchedLoad(request, parent, isMain) {
+        if (request === 'electron') return { dialog: { showOpenDialog: async () => ({ canceled: true, filePaths: [] }) } };
+        return originalLoad.call(this, request, parent, isMain);
+    };
+    try {
+        return require('../../src/main/vault/vault-ipc.cjs');
+    } finally {
+        Module._load = originalLoad;
+    }
+}
+
+const { VAULT_CHANNELS: channels, registerVaultIpcHandlers } = loadVaultIpc();
 const SOURCE_CONTENT = '第一章\n潮声。';
 const SOURCE_BYTES = Buffer.from(SOURCE_CONTENT);
 const SOURCE_SHA256 = 'a'.repeat(64);

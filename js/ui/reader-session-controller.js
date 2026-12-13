@@ -58,6 +58,22 @@ export function createReaderSessionController(options = {}) {
     : () => {};
   const now = typeof options.now === 'function' ? options.now : () => 0;
   const logger = options.logger || { warn() {} };
+  const usesDesktopVault = typeof options.usesDesktopVault === 'function'
+    ? () => Boolean(options.usesDesktopVault())
+    : () => typeof globalThis.readnestDesktop?.vault?.status === 'function';
+  const reportVaultCommit = typeof options.reportVaultCommit === 'function'
+    ? options.reportVaultCommit
+    : task => Promise.resolve().then(task);
+  const loadVaultLogAppender = typeof options.loadVaultLogAppender === 'function'
+    ? options.loadVaultLogAppender
+    : async () => (await import('/vault-bookshelf.mjs')).appendVaultLog;
+  let vaultLogAppenderPromise = null;
+  function getVaultLogAppender() {
+    if (!vaultLogAppenderPromise) {
+      vaultLogAppenderPromise = Promise.resolve().then(loadVaultLogAppender);
+    }
+    return vaultLogAppenderPromise;
+  }
   let disposed = false;
   let lastTickTime = 0;
 
@@ -93,6 +109,21 @@ export function createReaderSessionController(options = {}) {
     book.lastReadAt = timestamp;
     book.updatedAt = timestamp;
     scheduleSave(book);
+
+    if (usesDesktopVault()) {
+      // 桌面态会话时长改走 Main APPEND_LOG；段3a 期间 book.readMinutes 仍随 scheduleSave 暂留 IndexedDB 副本，剥离归段3b 收尾。
+      if (typeof book.recordId === 'string' && book.recordId
+        && typeof book.versionId === 'string' && book.versionId) {
+        reportVaultCommit(() => getVaultLogAppender().then(appendVaultLog => appendVaultLog(globalThis.readnestDesktop?.vault, book, {
+          seconds,
+          endedAt: timestamp,
+        })))
+          .catch((error) => {
+            logger.warn?.('[reading-time] 桌面阅读日志写入失败', error);
+          });
+      }
+      return minutes;
+    }
 
     try {
       Promise.resolve(recordReadingTime(minutes)).catch((error) => {

@@ -177,6 +177,12 @@ async function hydrateDesktopNotes(book) {
  * @param {Object} [options.config] Themes, engine types, clock and logger.
  * @returns {Object} Reader actions exposed to the Vue template.
  */
+/** 懒加载桌面阅读进度门面（`/vault-bookshelf.mjs`），网页态不触发该导入。 */
+async function defaultLoadVaultProgressFacade() {
+  const { saveVaultProgress, flushVaultProgress } = await import('/vault-bookshelf.mjs');
+  return { saveVaultProgress, flushVaultProgress };
+}
+
 export function createReaderActions(options = {}) {
   const { state, lifecycleManager, sessionController, layoutController } = options;
   if (!state || typeof state !== 'object') throw new TypeError('缺少阅读器状态');
@@ -259,6 +265,59 @@ export function createReaderActions(options = {}) {
   const persistLayout = typeof persistence.persistLayout === 'function'
     ? persistence.persistLayout
     : noop;
+  const usesDesktopVault = typeof persistence.usesDesktopVault === 'function'
+    ? () => Boolean(persistence.usesDesktopVault())
+    : () => typeof globalThis.readnestDesktop?.vault?.status === 'function';
+  const reportVaultCommit = typeof persistence.reportVaultCommit === 'function'
+    ? persistence.reportVaultCommit
+    : task => Promise.resolve().then(task);
+  const loadVaultProgressFacade = typeof persistence.loadVaultProgressFacade === 'function'
+    ? persistence.loadVaultProgressFacade
+    : defaultLoadVaultProgressFacade;
+  let vaultProgressFacadePromise = null;
+  function getVaultProgressFacade() {
+    if (!vaultProgressFacadePromise) {
+      vaultProgressFacadePromise = Promise.resolve().then(loadVaultProgressFacade);
+    }
+    return vaultProgressFacadePromise;
+  }
+  /** 桌面态直交 Main `SAVE_PROGRESS`（节流归 Main 400ms coalescer，渲染层不叠定时器）。 */
+  function submitDesktopProgress(book, location) {
+    if (!usesDesktopVault()) return;
+    if (typeof book?.recordId !== 'string' || !book.recordId
+      || typeof book?.versionId !== 'string' || !book.versionId) return;
+    const position = isPdf(book)
+      ? {
+        page: Number(book.lastPage),
+        index: book.currentChapter,
+        percent: book.progress,
+        title: book.lastChapterTitle || undefined,
+      }
+      : {
+        cfi: book.lastCfi,
+        index: book.currentChapter,
+        percent: book.progress,
+        title: book.lastChapterTitle || location?.title || undefined,
+      };
+    Promise.resolve()
+      .then(() => getVaultProgressFacade())
+      .then(({ saveVaultProgress }) => reportVaultCommit(() => saveVaultProgress(globalThis.readnestDesktop?.vault, book, position)))
+      .catch((error) => {
+        logger.warn?.('[reader-actions] 桌面进度提交失败', book.recordId, error);
+      });
+  }
+  /** 桌面态冲刷 Main 进度合并缓冲；失败按错误边界留告警且不伪装成功。 */
+  async function flushDesktopProgress() {
+    if (!usesDesktopVault()) return false;
+    try {
+      const { flushVaultProgress } = await getVaultProgressFacade();
+      await reportVaultCommit(() => flushVaultProgress(globalThis.readnestDesktop?.vault));
+      return true;
+    } catch (error) {
+      logger.warn?.('[reader-actions] 桌面进度冲刷失败', error);
+      return false;
+    }
+  }
   const isRestoringBackup = typeof persistence.isRestoringBackup === 'function'
     ? persistence.isRestoringBackup
     : () => false;
@@ -372,6 +431,8 @@ export function createReaderActions(options = {}) {
     book.lastReadAt = timestamp;
     book.progressUpdatedAt = timestamp;
     book.updatedAt = timestamp;
+    // 段3a 桌面态双写分流：直交金库进度门面；IndexedDB 副本仍随 saveBookNow 暂留，剥离归段3b 收尾。
+    submitDesktopProgress(book, location);
     scheduleSave(book);
     scheduleSync();
     return true;
@@ -469,6 +530,7 @@ export function createReaderActions(options = {}) {
       flushAIPersistence();
 
       const book = state.currentBook;
+      await flushDesktopProgress();
       if (book) await Promise.resolve(saveBookNow(book)).catch(() => {});
       state.currentBook = null;
       state.toc = [];
