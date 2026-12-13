@@ -149,6 +149,135 @@ export async function hydrateVaultBook(vault = globalThis.readnestDesktop.vault,
     return book;
 }
 
+/** 渲染层笔记颜色令牌；与阅读器控制器、Main 侧笔记模型同一集合。 */
+const NOTE_COLOR_TOKENS = Object.freeze(['yellow', 'blue', 'pink', 'green', 'purple']);
+
+/**
+ * 把金库条目里的段落数组（或旧字符串）还原成渲染层单串，段落之间保留空行。
+ * @param {unknown} value 段落数组或字符串。
+ * @returns {string} 已修剪的展示文本；无内容返回空串。
+ */
+function joinNoteParagraphs(value) {
+    const parts = Array.isArray(value) ? value : [value];
+    return parts
+        .filter((part) => typeof part === 'string')
+        .map((part) => part.trim())
+        .filter(Boolean)
+        .join('\n\n');
+}
+
+/**
+ * 把 Main 侧 ISO 时间戳换算成渲染层毫秒数值；已是毫秒数时原样返回。
+ * @param {unknown} value ISO 字符串或毫秒数值。
+ * @returns {number|null} 毫秒时间戳；不可解析返回 null。
+ */
+function toEpochMilliseconds(value) {
+    if (typeof value === 'number' && Number.isFinite(value)) return value;
+    if (typeof value !== 'string' || !value.trim()) return null;
+    const text = value.trim().replace(/\//g, '-');
+    const milliseconds = Date.parse(text.includes('T') ? text : text.replace(' ', 'T'));
+    return Number.isFinite(milliseconds) ? milliseconds : null;
+}
+
+/**
+ * 把金库笔记记录适配成阅读器消费的笔记形状；墓碑条目返回 null 由调用方过滤。
+ * 定位字段优先取 Main 统一容器的 `anchor`，同时兼容直接写入时携带的顶层旧字段。
+ * @param {Object} record 金库 `notes[]` 记录。
+ * @returns {Object|null} 渲染层笔记；已删除或缺少笔记 ID 时返回 null。
+ */
+export function adaptVaultNote(record) {
+    if (!record || typeof record !== 'object') return null;
+    if (record.isDeleted === true) return null;
+    const id = typeof record.id === 'string' && record.id
+        ? record.id
+        : (typeof record.noteId === 'string' ? record.noteId : '');
+    if (!id) return null;
+
+    const entry = record.entry && typeof record.entry === 'object' && !Array.isArray(record.entry)
+        ? record.entry
+        : {};
+    const anchor = record.anchor && typeof record.anchor === 'object' && !Array.isArray(record.anchor)
+        ? record.anchor
+        : {};
+    const offsets = anchor.offsets && typeof anchor.offsets === 'object' ? anchor.offsets : {};
+
+    const cfi = typeof anchor.cfi === 'string' && anchor.cfi
+        ? anchor.cfi
+        : (typeof record.cfi === 'string' ? record.cfi : '');
+    const startOffset = Number.isSafeInteger(offsets.start) ? offsets.start : record.startOffset;
+    const endOffset = Number.isSafeInteger(offsets.end) ? offsets.end : record.endOffset;
+    const pageNumber = Number.isSafeInteger(anchor.page) ? anchor.page : record.pageNumber;
+    const pIdx = Number.isSafeInteger(record.pIdx) ? record.pIdx : undefined;
+    const chapterIndex = Number.isSafeInteger(anchor.chapterIndex)
+        ? anchor.chapterIndex
+        : (Number.isSafeInteger(record.chapterIndex) ? record.chapterIndex : 0);
+
+    const createdMs = toEpochMilliseconds(record.createdAt);
+    const updatedMs = toEpochMilliseconds(record.updatedAt);
+    const note = {
+        id,
+        chapterIndex,
+        chapterTitle: Number.isSafeInteger(pageNumber) && pageNumber > 0
+            ? `第 ${pageNumber} 页`
+            : String(entry.chapter || ''),
+        quote: joinNoteParagraphs(entry.quote) || joinNoteParagraphs(record.quote),
+        styleType: String(record.styleType || record.style || 'marker'),
+        color: NOTE_COLOR_TOKENS.includes(record.color) ? record.color : 'yellow',
+        comment: joinNoteParagraphs(entry.thought) || joinNoteParagraphs(record.comment),
+        createdAt: createdMs ?? updatedMs ?? 0,
+        updatedAt: updatedMs ?? createdMs ?? 0,
+    };
+    if (cfi) note.cfi = cfi;
+    if (Number.isSafeInteger(startOffset) && Number.isSafeInteger(endOffset) && endOffset >= startOffset) {
+        note.startOffset = startOffset;
+        note.endOffset = endOffset;
+    }
+    if (Number.isSafeInteger(pageNumber) && pageNumber > 0) note.pageNumber = pageNumber;
+    if (Number.isSafeInteger(pIdx) && pIdx >= 0) note.pIdx = pIdx;
+    if (Array.isArray(record.rects) && record.rects.length) note.rects = record.rects;
+    return note;
+}
+
+/**
+ * 构造结构化笔记读取降级结果；`notes` 恒为空数组，由调用方决定告警。
+ * @param {string} code 降级码。
+ * @param {string} message 可展示文案。
+ * @returns {{ok: false, code: string, message: string, notes: Array}} 降级结果。
+ */
+function notesFailure(code, message) {
+    return { ok: false, code, message, notes: [] };
+}
+
+/**
+ * 读取一本书当前版本的金库笔记并适配成阅读器形状。
+ * 不抛裸错：桥缺失、身份缺失、IPC 拒绝或响应畸形都返回 `{ok:false, notes:[]}`，
+ * 不把失败伪装成「空笔记读取成功」。
+ * @param {Object} [vault] 桌面金库桥。
+ * @param {{recordId: string, versionId: string}} book 书架投影条目。
+ * @returns {Promise<{ok: boolean, recordId?: string, versionId?: string, notes: Object[], code?: string, message?: string}>} 适配后的笔记或结构化降级。
+ */
+export async function readVaultNotes(vault = globalThis.readnestDesktop?.vault, book) {
+    if (!vault || typeof vault.readNotes !== 'function') {
+        return notesFailure('read-notes-unavailable', '当前环境没有桌面金库笔记桥，已跳过笔记回灌。');
+    }
+    const recordId = book?.recordId;
+    const versionId = book?.versionId;
+    if (typeof recordId !== 'string' || !recordId || typeof versionId !== 'string' || !versionId) {
+        return notesFailure('notes-missing-identity', '桌面书架条目缺少记录键或版本 ID，无法读取笔记。');
+    }
+    let payload;
+    try {
+        payload = unwrap(await vault.readNotes({ recordId, versionId }));
+    } catch (error) {
+        return notesFailure('read-notes-failed', error?.message || String(error));
+    }
+    if (!payload || !Array.isArray(payload.notes)) {
+        return notesFailure('read-notes-malformed', '金库笔记响应缺少 notes 数组。');
+    }
+    const notes = payload.notes.map(adaptVaultNote).filter(Boolean);
+    return { ok: true, recordId, versionId, notes };
+}
+
 async function readFile(vault, selector, fileName, byteCount) {
     if (!Number.isSafeInteger(byteCount) || byteCount <= 0) throw new Error('桌面书源大小无效。');
     const chunks = [];

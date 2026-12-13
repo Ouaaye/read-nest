@@ -136,6 +136,33 @@ async function hydrateDesktopBook(book) {
 }
 
 /**
+ * 桌面态开书回灌金库笔记：只对带记录键/版本 ID 的投影条目生效。
+ * 无桥（网页线）直接跳过；读取失败只留可观测告警并保持空笔记语义，绝不阻断开书。
+ *
+ * @param {Object} book 书架条目。
+ * @returns {Promise<void>} 回灌完成或降级结束。
+ */
+async function hydrateDesktopNotes(book) {
+  const vault = globalThis.readnestDesktop?.vault;
+  if (!vault || typeof vault.readNotes !== 'function') return;
+  if (typeof book?.recordId !== 'string' || !book.recordId
+    || typeof book?.versionId !== 'string' || !book.versionId) return;
+  try {
+    const { readVaultNotes } = await import('/vault-bookshelf.mjs');
+    const result = await readVaultNotes(vault, book);
+    if (result.ok) {
+      book.notes = result.notes;
+      return;
+    }
+    if (!Array.isArray(book.notes)) book.notes = [];
+    console.warn(`[reader-actions] 桌面笔记回灌失败，按空笔记开书：${book.recordId} ${result.message || result.code || ''}`);
+  } catch (error) {
+    if (!Array.isArray(book.notes)) book.notes = [];
+    console.warn(`[reader-actions] 桌面笔记回灌异常，按空笔记开书：${book.recordId} ${error?.message || error}`);
+  }
+}
+
+/**
  * Create reader actions with an explicit dependency boundary.
  *
  * @param {Object} options
@@ -473,6 +500,7 @@ export function createReaderActions(options = {}) {
       }
       book = hydrated;
     }
+    await hydrateDesktopNotes(book);
     onBeforeOpen(book);
     if (state.view === 'reader') await closeReader();
     setAdapter(null);
