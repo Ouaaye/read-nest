@@ -1089,8 +1089,9 @@ class ModelTierGateTests(unittest.TestCase):
         self.assertEqual(tiers[0]["models"], ["group/auto-developer", FLASH, "MiniMax-M4", "codex-gpt/gpt-6.3-astra"],
                          "ReadNest 定盘：默认档组键在前；12-09 临时增 free 时段施工键 MiniMax-M4；"
                          "12-12 User 授权增试水键 codex-gpt/gpt-6.3-astra（30 美金上限，异常即回滚组键）")
-        self.assertEqual([tier["name"] for tier in tiers], ["flash", "sol"],
-                         "12-09 User 定盘：Gemini 退役后 gemini 档整档删除，sol 为唯一升档/攻坚档")
+        self.assertEqual([tier["name"] for tier in tiers], ["flash", "sol", "claude"],
+                         "12-09 User 定盘：Gemini 退役后 gemini 档整档删除；12-13 User 定盘 A 方案："
+                         "新增 claude 档＝Claude Code CLI 载波专用（仅打回升档/攻坚），默认施工棒不进本档")
         keys = [key for tier in tiers for key in tier["models"]]
         self.assertNotIn(GEMINI, keys, "test/gemini-4-neon 已退役，不得再登记进档位白名单")
         self.assertIn(SOL, keys)
@@ -1751,3 +1752,54 @@ class CompactSignalTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class CarrierByModelTests(unittest.TestCase):
+    """12-13 User 定盘 A 方案：按路由键换施工载波（codex 默认，claude/opus 键走 Claude Code CLI）。"""
+
+    CFG = {
+        "command": ["node.exe", "codex.js", "exec"],
+        "modelCommand": ["-m", "{model}"],
+        "cwdFlag": "-C",
+        "bin": "node.exe",
+        "pathNames": ["node.exe"],
+        "carrierByModel": {
+            "patterns": ["claude", "opus"],
+            "command": ["claude.exe", "-p"],
+            "modelCommand": ["--model", "{model}"],
+            "cwdFlag": None,
+            "bin": "claude.exe",
+            "pathNames": ["claude.exe"],
+        },
+    }
+
+    def test_pattern_hit_switches_carrier(self):
+        eff = wh.effective_agent_cfg(self.CFG, "claude-2/claude-opus-5-5")
+        self.assertEqual(eff["command"], ["claude.exe", "-p"])
+        self.assertIsNone(eff["cwdFlag"])
+        self.assertEqual(eff["modelCommand"], ["--model", "{model}"])
+
+    def test_default_key_keeps_codex_carrier(self):
+        eff = wh.effective_agent_cfg(self.CFG, "group/auto-developer")
+        self.assertEqual(eff["command"], ["node.exe", "codex.js", "exec"])
+        self.assertEqual(eff["cwdFlag"], "-C")
+
+    def test_missing_section_is_noop(self):
+        cfg = {"command": ["x.exe"], "modelCommand": ["-m", "{model}"]}
+        self.assertIs(wh.effective_agent_cfg(cfg, "opus"), cfg)
+        self.assertIs(wh.effective_agent_cfg(self.CFG, None), self.CFG)
+
+    def test_master_config_declares_claude_carrier_and_tier(self):
+        with open(os.path.join(PROJECT_ROOT, "handoff.config.json"), encoding="utf-8-sig") as stream:
+            cfg = json.loads(stream.read())
+        cx = cfg["agents"]["codex"]
+        carrier = cx["carrierByModel"]
+        self.assertEqual(carrier["patterns"], ["claude", "opus"])
+        self.assertTrue(carrier["command"][0].endswith("claude.exe"))
+        self.assertTrue(cx["command"][0].endswith("node.exe"), "默认载波必须仍是 codex CLI（node.exe 拉起）")
+        flash_models = cfg["auto"]["modelPolicy"]["tiers"][0]["models"]
+        self.assertTrue(all("opus" not in m and "claude" not in m for m in flash_models),
+                         "flash 默认档不得混入 claude 载波键")
+        claude_tier = [t for t in cfg["auto"]["modelPolicy"]["tiers"] if t["name"] == "claude"][0]
+        self.assertIn("claude-2/claude-opus-5-5", claude_tier["models"])
+
