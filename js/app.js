@@ -794,7 +794,7 @@ export async function bootstrap() {
       });
       if (globalThis.readnestDesktop?.vault) {
         readerActions.setVaultOpenCommitReporter(persistenceCoordinator.reportVaultCommit);
-        import('/bridge-open-host.mjs').then(({ installBridgeOpenHost }) => installBridgeOpenHost({ vault: globalThis.readnestDesktop.vault, parseBookFile, deepToRaw, openBook: book => readerActions.openBook(book), confirm: message => Promise.resolve(globalThis.confirm(message)), setShelf: books => { shelf.books = books; }, showToast })).catch(error => console.error('[bridge-open] 渲染侧宿主安装失败', error));
+        import('/bridge-open-host.mjs').then(({ installBridgeOpenHost }) => installBridgeOpenHost({ vault: globalThis.readnestDesktop.vault, parseBookFile, deepToRaw, openBook: book => readerActions.openBook(book), confirm: message => Promise.resolve(globalThis.confirm(message)), setShelf: books => { shelf.books = books; }, showToast })).catch(error => console.error('[bridge-open] 渲染侧宿主安装失败', error)).then(() => import('/bridge-wish-host.mjs')).then(({ installBridgeWishHost }) => installBridgeWishHost({ vault: globalThis.readnestDesktop.vault, parseBookFile, deepToRaw })).catch(error => console.error('[bridge-wish] 渲染侧宿主安装失败', error));
       }
       watch(readerShell, element => autoHideController.bind(element), { flush: 'post' });
       watch(

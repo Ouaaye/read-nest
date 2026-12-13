@@ -50,6 +50,7 @@ const { BRIDGE_ERROR_CODES, createBridgeError } = require('./bridge/bridge-error
 const {
     hasBridgeWakeFlag,
     createBridgeOpenAction,
+    createBridgeWishAction,
     createBridgeDispatchAction,
     createBridgeRunner,
     createBridgeWakeController,
@@ -200,23 +201,73 @@ async function openBridgeInRenderer(ticket) {
     if (!window || window.isDestroyed()) {
         throw createBridgeError(BRIDGE_ERROR_CODES.OPEN_HOST_UNAVAILABLE, '主窗口不可用，无法打开书源。');
     }
-    const payload = JSON.stringify(ticket)
-        .replace(/\u2028/g, '\\u2028')
-        .replace(/\u2029/g, '\\u2029');
-    const deadline = Date.now() + 15000;
-    for (;;) {
-        const ready = await window.webContents.executeJavaScript(
+    bringMainWindowToFront(window);
+    const payload = serializeBridgeTicket(ticket);
+    await waitForBridgeHost(
+        () => window.webContents.executeJavaScript(
             'typeof globalThis.__READNEST_BRIDGE_OPEN__ === "function"',
             true,
-        ).catch(() => false);
-        if (ready) {
-            return window.webContents.executeJavaScript(`globalThis.__READNEST_BRIDGE_OPEN__(${payload})`, true);
-        }
+        ),
+        BRIDGE_ERROR_CODES.OPEN_HOST_UNAVAILABLE,
+        '渲染侧开书宿主未就绪。',
+    );
+    return window.webContents.executeJavaScript(`globalThis.__READNEST_BRIDGE_OPEN__(${payload})`, true);
+}
+
+/** @param {Object} window 由 open 路径传入的可用主窗口，支持注入窗口桩。 */
+function bringMainWindowToFront(window) {
+    if (window.isMinimized()) window.restore();
+    if (!window.isVisible()) window.show();
+    window.focus();
+}
+
+/**
+ * @param {Object} ticket 只含令牌及书源元数据的票据。
+ * @returns {string} 可作为渲染侧调用参数的 JSON。
+ */
+function serializeBridgeTicket(ticket) {
+    return JSON.stringify(ticket).replace(/\u2028/g, '\\u2028').replace(/\u2029/g, '\\u2029');
+}
+
+/**
+ * @param {Function} probe 探测当前渲染宿主。
+ * @param {string} code 宿主不可用时的错误码。
+ * @param {string} message 宿主不可用时的消息。
+ * @returns {Promise<void>} 宿主就绪后兑现。
+ */
+async function waitForBridgeHost(probe, code, message) {
+    const deadline = Date.now() + 15000;
+    for (;;) {
+        if (await probe().catch(() => false)) return;
         if (Date.now() >= deadline) {
-            throw createBridgeError(BRIDGE_ERROR_CODES.OPEN_HOST_UNAVAILABLE, '渲染侧开书宿主未就绪。');
+            throw createBridgeError(code, message);
         }
         await delay(250);
     }
+}
+
+/**
+ * @param {Object} ticket 想读票据，只有 Main 探测需解析时才发往渲染侧。
+ * @returns {Promise<Object>} 可在隐藏窗口执行的宿主结果。
+ */
+async function openBridgeWishInRenderer(ticket) {
+    const window = mainWindow;
+    const code = 'bridge-wish-host-unavailable';
+    if (!window || window.isDestroyed()) {
+        const error = createBridgeError(code, '主窗口不可用，无法解析想读书源。');
+        error.notCommitted = true;
+        throw error;
+    }
+    await waitForBridgeHost(
+        () => window.webContents.executeJavaScript('typeof globalThis.__READNEST_BRIDGE_WISH__ === "function"'),
+        code,
+        '渲染侧想读宿主未就绪。',
+    ).catch((error) => {
+        error.notCommitted = true;
+        throw error;
+    });
+    const payload = serializeBridgeTicket(ticket);
+    return window.webContents.executeJavaScript(`globalThis.__READNEST_BRIDGE_WISH__(${payload})`);
 }
 
 /**
@@ -285,7 +336,9 @@ function createMainWindow() {
             spellcheck: false,
         },
     });
-    window.once('ready-to-show', () => window.show());
+    if (!hasBridgeWakeFlag(process.argv)) {
+        window.once('ready-to-show', () => window.show());
+    }
     return window;
 }
 
@@ -344,19 +397,25 @@ async function startDesktopShell() {
         getMainWindow: () => mainWindow,
         services: { mailbox: bridgeMailbox },
     });
-    const bridgeOpenAction = createBridgeOpenAction({
+    const bridgeImportDependencies = {
         store: vaultStore,
         vaultFs,
         sourceRegistry,
         importFlow,
-        openInRenderer: openBridgeInRenderer,
         forbiddenRoots: () => [vaultStore.vaultRoot(), appDataRoot, DESKTOP_ROOT, REPO_ROOT].filter(Boolean),
+    };
+    const bridgeOpenAction = createBridgeOpenAction({
+        ...bridgeImportDependencies,
+        openInRenderer: openBridgeInRenderer,
+    });
+    const bridgeWishAction = createBridgeWishAction({
+        ...bridgeImportDependencies,
+        wishInRenderer: openBridgeWishInRenderer,
     });
     const bridgeRunner = createBridgeRunner({
         mailbox: bridgeMailbox,
-        dispatchAction: createBridgeDispatchAction({ openAction: bridgeOpenAction }),
+        dispatchAction: createBridgeDispatchAction({ openAction: bridgeOpenAction, wishAction: bridgeWishAction }),
     });
-    bridgeWakeController = createBridgeWakeController({ mailbox: bridgeMailbox, runner: bridgeRunner });
 
     // 书架快捷入口：只认用户显式选定的 `.exe`；探测固定 `127.0.0.1:8752/api/health`，
     // 系统浏览器只在身份与就绪契约全符合后由流程层打开；本入口不读金库、不写阅读数据。
@@ -395,7 +454,8 @@ async function startDesktopShell() {
         mainWindow = null;
     });
     await mainWindow.loadURL(ENTRY_URL);
-    // 冷启动唤醒必须等窗口与渲染侧开书宿主装配完成；vault 绑定已在窗口创建前恢复。
+    bridgeWakeController = createBridgeWakeController({ mailbox: bridgeMailbox, runner: bridgeRunner });
+    // 冷启动加载入口后补扫信箱；需要渲染的动作各自等待宿主就绪。
     if (bridgeWakePending) {
         const source = bridgeWakePending;
         void wakeBridge(source).catch((error) => {
@@ -404,19 +464,23 @@ async function startDesktopShell() {
     }
 }
 
+/**
+ * @param {Object} _event Electron 二实例事件。
+ * @param {string[]} argv 新实例参数。
+ * @returns {Promise<Object|void>|undefined} 唤醒扫描；窗口动作由 open 执行器负责。
+ */
+function handleSecondInstance(_event, argv) {
+    if (hasBridgeWakeFlag(argv)) {
+        return wakeBridge('second-instance').catch((error) => {
+            console.error(`[desktop] bridge 唤醒失败：${error?.code || error?.message || error}`);
+        });
+    }
+}
+
 if (!app.requestSingleInstanceLock()) {
     app.quit();
 } else {
-    app.on('second-instance', (_event, argv) => {
-        if (hasBridgeWakeFlag(argv)) {
-            wakeBridge('second-instance').catch((error) => {
-                console.error(`[desktop] bridge 唤醒失败：${error?.code || error?.message || error}`);
-            });
-        }
-        if (!mainWindow) return;
-        if (mainWindow.isMinimized()) mainWindow.restore();
-        mainWindow.focus();
-    });
+    app.on('second-instance', handleSecondInstance);
     app.on('web-contents-created', (_event, contents) => attachWebContentsGuards(contents));
     app.on('window-all-closed', () => app.quit());
     // 退出前先刷新进度、再放锁：提交要在金库可写时完成，失败只记可观测日志，不伪装成已保存。

@@ -1,7 +1,7 @@
 /**
  * @module desktop/tests/bridge/bridge-wake-runner
  * @description R022 D1 唤醒与认领驱动契约测试：固定 flag 识别、wake 前零磁盘触碰、
- * 单次扫描的确定性顺序与幂等、过期/畸形既有错误码、addWish 显式未支持终态、
+ * 单次扫描的确定性顺序与幂等、过期/畸形既有错误码、
  * 未接线动作不伪造回执、ACL 拒绝如实反映到状态面。
  *
  * 运行：`node --test desktop/tests/bridge/bridge-wake-runner.test.mjs`
@@ -20,10 +20,8 @@ const require = createRequire(import.meta.url);
 const { createVaultFs } = require('../../src/main/vault/vault-fs.cjs');
 const { createBridgeMailbox } = require('../../src/main/bridge/bridge-mailbox.cjs');
 const { BRIDGE_ERROR_CODES } = require('../../src/main/bridge/bridge-errors.cjs');
-const { validateResultEnvelope } = require('../../src/main/bridge/bridge-envelope.cjs');
 const {
     BRIDGE_WAKE_FLAG,
-    ADD_WISH_UNSUPPORTED_RECEIPT,
     hasBridgeWakeFlag,
     createBridgeRunner,
     createBridgeWakeController,
@@ -257,7 +255,7 @@ test('过期、畸形信封与非法文件名走 mailbox 既有稳定码，不�
     assert.equal(readResult(paths, malformedId), null);
 });
 
-test('addWish 首轮返回显式未支持终态，不假执行', async () => {
+test('合法动作未注册执行器时，默认分发只记录失败且不发布回执', async () => {
     const { mailbox, paths } = makeMailbox();
     mailbox.ensureLayout();
     const requestId = 'req_20261213_addwish1';
@@ -267,14 +265,14 @@ test('addWish 首轮返回显式未支持终态，不假执行', async () => {
     const report = await runner.scanOnce();
     const receipt = readResult(paths, requestId);
 
-    assert.equal(report.completed, 1);
-    assert.equal(report.rejected, 1);
-    assert.equal(receipt.status, ADD_WISH_UNSUPPORTED_RECEIPT.status);
-    assert.equal(receipt.code, ADD_WISH_UNSUPPORTED_RECEIPT.code);
-    assert.equal(receipt.code, BRIDGE_ERROR_CODES.REQUEST_MALFORMED);
-    assert.equal(receipt.committed, 'uncommitted');
-    assert.equal(receipt.result, undefined);
-    assert.equal(validateResultEnvelope(receipt).ok, true);
+    assert.equal(report.claimed, 1);
+    assert.equal(report.completed, 0);
+    assert.equal(report.rejected, 0);
+    assert.equal(report.failures.length, 1);
+    assert.equal(report.failures[0].requestId, requestId);
+    assert.equal(report.failures[0].stage, 'dispatch');
+    assert.equal(report.failures[0].code, 'action-not-wired');
+    assert.equal(receipt, null);
 });
 
 test('open 在 D1 没有执行器：只记失败，不伪造回执', async () => {

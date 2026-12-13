@@ -31,6 +31,8 @@ const BRIDGE_ERROR_CODES = Object.freeze({
     OPEN_AWAITING_CONFIRMATION: 'bridge-open-awaiting-confirmation',
     OPEN_CANCELLED: 'bridge-open-cancelled',
     OPEN_HOST_UNAVAILABLE: 'bridge-open-host-unavailable',
+    // R029 工单：同名同格式冲突时拒绝本次想读请求。
+    WISH_VERSION_CONFLICT: 'wish-version-conflict',
 });
 
 /**

@@ -7,9 +7,8 @@
  * 输出：唤醒入口与单次扫描报告；报告只含请求 ID、阶段与错误码，不含源根绝对路径或凭据。
  * 副作用：wake 入口显式 `ensureLayout()` 后扫描；runner 只经 `bridge-mailbox` 认领与发布回执，不旁路写盘。
  * 边界：单次唤醒扫一遍，无常驻定时器；`requests/` 只读不删；过期与畸形件由 mailbox 既有稳定码拒绝，
- * runner 只如实记入报告，不为它们伪造回执；`addWish` 在本轮以 `rejected` 终态拒绝，不假执行；
- * 未注册执行器的动作只记失败，不发布回执。`open` 的源根只在 Main 侧认领视图里出现，
- * 换令牌后交给渲染侧开书宿主；绝对路径不进入回执、报告或渲染侧载荷。
+ * runner 对认领失败及未接线动作只记录失败。`open` 与 `addWish` 的源根仅供 Main 换发令牌，
+ * 绝对路径不进入回执、报告或渲染侧载荷。`addWish` 同版本命中可在 Main 直接回执。
  */
 
 'use strict';
@@ -26,17 +25,6 @@ const BRIDGE_WAKE_FLAG = '--bridge-wake';
 
 /** 请求信封文件后缀。 */
 const REQUEST_SUFFIX = '.json';
-
-/**
- * `addWish` 在本轮尚未实现；用现有稳定码给出显式终态拒绝，绝不假成功。
- * 选择 `bridge-request-malformed` 的理由见 R022 §3：现有枚举中没有「动作未支持」码，
- * 而版本不兼容码会误导对端认为协议版本不符。
- */
-const ADD_WISH_UNSUPPORTED_RECEIPT = Object.freeze({
-    status: 'rejected',
-    code: BRIDGE_ERROR_CODES.REQUEST_MALFORMED,
-    committed: 'uncommitted',
-});
 
 /**
  * @param {unknown} argv 进程参数表。
@@ -80,13 +68,98 @@ function isInside(root, target) {
 /**
  * @param {unknown} value 失败值。
  * @param {string} stage 失败阶段。
+ * @param {string} [fallbackCode] 失败值未提供稳定码时使用。
  * @returns {{error: {code: string, message: string, stage: string}, committed: string}} 结构化失败。
  */
-function describeActionResult(value, stage) {
-    const code = typeof value?.code === 'string' ? value.code : 'bridge-open-failed';
+function describeActionResult(value, stage, fallbackCode = 'bridge-open-failed') {
+    const code = typeof value?.code === 'string' ? value.code : fallbackCode;
     const message = value?.message || String(value);
     const committed = value?.notCommitted === true ? 'uncommitted' : 'pending-verification';
     return { error: { code, message, stage }, committed };
+}
+
+/**
+ * @param {Object} request 认领视图；`source.root` 仅 Main 侧可见。
+ * @param {{sourceRegistry: Object, vaultFs: Object, forbiddenRoots: Array<string>|Function, fs: Object}} options Main 侧书源依赖。
+ * @returns {{sourceToken: string, source: Object}} 已换令牌的只读书源。
+ * @throws {Error} 路径越界、源不可用、源变化或指向禁止目录时抛出稳定码。
+ */
+function registerBridgeSource(request, { sourceRegistry, vaultFs, forbiddenRoots, fs }) {
+    const source = request?.source;
+    if (!source || typeof source.root !== 'string' || typeof source.relativePath !== 'string') {
+        throw createBridgeError(BRIDGE_ERROR_CODES.REQUEST_MALFORMED, `${request?.action || 'open'} 请求缺少 source.root 或 relativePath。`);
+    }
+    const root = path.resolve(source.root);
+    const target = path.resolve(root, source.relativePath);
+    if (!isInside(root, target)) {
+        throw createBridgeError(VAULT_ERROR_CODES.PATH_ESCAPED_VAULT, '书源相对路径越出请求根目录。');
+    }
+    const registered = sourceRegistry.register({ filePath: target, displayName: path.basename(target) });
+    if (!registered.ok) throw createBridgeError(registered.code, registered.message);
+    const sourceToken = registered.value.sourceToken;
+    const entry = sourceRegistry.resolve(sourceToken);
+    const forgetAndThrow = (code, message) => {
+        sourceRegistry.forget(sourceToken);
+        throw createBridgeError(code, message);
+    };
+    let realRoot;
+    try {
+        realRoot = fs.realpathSync(root);
+    } catch {
+        forgetAndThrow(VAULT_ERROR_CODES.SOURCE_NOT_FOUND, '书源根目录不可访问。');
+    }
+    if (!entry || !isInside(realRoot, entry.realPath)) {
+        forgetAndThrow(VAULT_ERROR_CODES.PATH_ESCAPED_VAULT, '书源真实路径越出请求根目录。');
+    }
+    const configuredRoots = typeof forbiddenRoots === 'function' ? forbiddenRoots() : forbiddenRoots;
+    const roots = (Array.isArray(configuredRoots) ? configuredRoots : []).filter((item) => typeof item === 'string' && item);
+    for (const forbidden of roots) {
+        let realForbidden;
+        try {
+            realForbidden = fs.realpathSync(forbidden);
+        } catch {
+            continue;
+        }
+        if (isInside(realForbidden, entry.realPath)) {
+            forgetAndThrow(VAULT_ERROR_CODES.PATH_ESCAPED_VAULT, '书源不得指向金库或应用资产目录。');
+        }
+    }
+    if (typeof source.expectedSha256 === 'string') {
+        let actual;
+        try {
+            actual = vaultFs.hashFile(entry.realPath).sha256;
+        } catch {
+            forgetAndThrow(VAULT_ERROR_CODES.HASH_FAILED, '读取书源摘要失败。');
+        }
+        if (actual !== source.expectedSha256) {
+            forgetAndThrow(VAULT_ERROR_CODES.SOURCE_CHANGED, '书源摘要与请求声明不一致。');
+        }
+    }
+    return { sourceToken, source: entry };
+}
+
+/**
+ * @param {Object} record 活动记录。
+ * @param {string} outcome 数据副作用结果。
+ * @param {number} revision 已提交 revision。
+ * @param {Object} store 金库读取接口。
+ * @returns {Object} 协议回执正文。
+ */
+function resultBody(record, outcome, revision, store) {
+    const version = parseVersionId(record.versionId);
+    const status = store.status();
+    if (typeof status.vaultId !== 'string' || !status.vaultId) {
+        throw createBridgeError(BRIDGE_ERROR_CODES.MAILBOX_NOT_READY, '金库尚未绑定，无法生成桥接回执。');
+    }
+    return {
+        vaultId: status.vaultId,
+        revision,
+        recordId: record.recordId,
+        bookId: record.bookId,
+        sourceSha256: version.sourceSha256,
+        format: version.format,
+        outcome,
+    };
 }
 
 /**
@@ -110,101 +183,13 @@ function createBridgeOpenAction({
     }
 
     /**
-     * @returns {string[]} 禁止指向的真实根（金库、应用目录等）。
-     */
-    function resolveForbiddenRoots() {
-        const roots = typeof forbiddenRoots === 'function' ? forbiddenRoots() : forbiddenRoots;
-        return (Array.isArray(roots) ? roots : []).filter((root) => typeof root === 'string' && root);
-    }
-
-    /**
-     * @param {Object} request 认领视图；`source.root` 仅 Main 侧可见。
-     * @returns {{sourceToken: string, source: Object}} 已换令牌的只读书源。
-     * @throws {Error} 路径越界、源不可用、源变化或指向禁止目录时抛出稳定码。
-     */
-    function registerOpenSource(request) {
-        const source = request?.source;
-        if (!source || typeof source.root !== 'string' || typeof source.relativePath !== 'string') {
-            throw createBridgeError(BRIDGE_ERROR_CODES.REQUEST_MALFORMED, 'open 请求缺少 source.root 或 relativePath。');
-        }
-        const root = path.resolve(source.root);
-        const target = path.resolve(root, source.relativePath);
-        if (!isInside(root, target)) {
-            throw createBridgeError(VAULT_ERROR_CODES.PATH_ESCAPED_VAULT, '书源相对路径越出请求根目录。');
-        }
-        const registered = sourceRegistry.register({ filePath: target, displayName: path.basename(target) });
-        if (!registered.ok) throw createBridgeError(registered.code, registered.message);
-        const sourceToken = registered.value.sourceToken;
-        const entry = sourceRegistry.resolve(sourceToken);
-        const forgetAndThrow = (code, message) => {
-            sourceRegistry.forget(sourceToken);
-            throw createBridgeError(code, message);
-        };
-        let realRoot;
-        try {
-            realRoot = fs.realpathSync(root);
-        } catch {
-            forgetAndThrow(VAULT_ERROR_CODES.SOURCE_NOT_FOUND, '书源根目录不可访问。');
-        }
-        if (!entry || !isInside(realRoot, entry.realPath)) {
-            forgetAndThrow(VAULT_ERROR_CODES.PATH_ESCAPED_VAULT, '书源真实路径越出请求根目录。');
-        }
-        for (const forbidden of resolveForbiddenRoots()) {
-            let realForbidden;
-            try {
-                realForbidden = fs.realpathSync(forbidden);
-            } catch {
-                continue;
-            }
-            if (isInside(realForbidden, entry.realPath)) {
-                forgetAndThrow(VAULT_ERROR_CODES.PATH_ESCAPED_VAULT, '书源不得指向金库或应用资产目录。');
-            }
-        }
-        if (typeof source.expectedSha256 === 'string') {
-            let actual;
-            try {
-                actual = vaultFs.hashFile(entry.realPath).sha256;
-            } catch {
-                forgetAndThrow(VAULT_ERROR_CODES.HASH_FAILED, '读取书源摘要失败。');
-            }
-            if (actual !== source.expectedSha256) {
-                forgetAndThrow(VAULT_ERROR_CODES.SOURCE_CHANGED, '书源摘要与请求声明不一致。');
-            }
-        }
-        return { sourceToken, source: entry };
-    }
-
-    /**
-     * @param {Object} record 活动记录。
-     * @param {string} outcome 数据副作用结果。
-     * @param {number} revision 已提交 revision。
-     * @returns {Object} 协议回执正文。
-     */
-    function resultBody(record, outcome, revision) {
-        const version = parseVersionId(record.versionId);
-        const status = store.status();
-        if (typeof status.vaultId !== 'string' || !status.vaultId) {
-            throw createBridgeError(BRIDGE_ERROR_CODES.MAILBOX_NOT_READY, '金库尚未绑定，无法生成 open 回执。');
-        }
-        return {
-            vaultId: status.vaultId,
-            revision,
-            recordId: record.recordId,
-            bookId: record.bookId,
-            sourceSha256: version.sourceSha256,
-            format: version.format,
-            outcome,
-        };
-    }
-
-    /**
      * @param {{requestId: string, request: Object}} claim 已认领请求。
      * @returns {Promise<Object>} `mailbox.completeRequest()` 可接受的回执参数。
      */
     async function open({ requestId, request }) {
         let registered;
         try {
-            registered = registerOpenSource(request);
+            registered = registerBridgeSource(request, { sourceRegistry, vaultFs, forbiddenRoots, fs });
         } catch (error) {
             const failure = describeActionResult(error, 'source');
             return { status: 'rejected', code: failure.error.code, committed: 'uncommitted' };
@@ -273,7 +258,7 @@ function createBridgeOpenAction({
                 status: 'failed',
                 code: openResult.code || VAULT_ERROR_CODES.OPEN_FAILED,
                 committed: 'committed',
-                result: resultBody(record, dataOutcome, revision),
+                result: resultBody(record, dataOutcome, revision, store),
             };
         }
         const outcome = dataOutcome === 'imported' ? 'opened' : dataOutcome;
@@ -281,7 +266,7 @@ function createBridgeOpenAction({
             status: 'completed',
             code: 'ok',
             committed: 'committed',
-            result: resultBody(record, outcome, revision),
+            result: resultBody(record, outcome, revision, store),
         };
     }
 
@@ -289,23 +274,70 @@ function createBridgeOpenAction({
 }
 
 /**
- * @param {{openAction: Function, fallback?: Function}} options 动作执行器。
- * @returns {Function} `open` 交给金库流程，其余动作交给既有兜底（addWish 显式拒绝）。
+ * @param {{store: Object, vaultFs: Object, sourceRegistry: Object, importFlow: Object, wishInRenderer: Function, forbiddenRoots?: Array<string>|Function, fs?: Object}} options Main 执行器依赖。
+ * @returns {Function} `addWish` 执行器。复用现有活动版本，或经渲染侧解析后入库，返回终态回执。
  */
-function createBridgeDispatchAction({ openAction, fallback = defaultDispatchAction }) {
+function createBridgeWishAction({ store, vaultFs, sourceRegistry, importFlow, wishInRenderer, forbiddenRoots = [], fs = nodeFs }) {
+    if (!store || !vaultFs || !sourceRegistry || !importFlow || typeof wishInRenderer !== 'function') {
+        throw new Error('[bridge] addWish 执行器缺少金库、导入、书源或渲染侧宿主依赖。');
+    }
+
+    return async ({ requestId, request }) => {
+        let registered;
+        try {
+            registered = registerBridgeSource(request, { sourceRegistry, vaultFs, forbiddenRoots, fs });
+        } catch (error) {
+            return { status: 'rejected', code: error?.code || 'bridge-wish-failed', committed: 'uncommitted' };
+        }
+
+        const { sourceToken, source } = registered;
+        try {
+            let receipt = await importFlow.startImport({ sourceToken, intent: 'addWish' });
+            if (receipt.result === 'needs-parse') {
+                const hosted = await wishInRenderer({ requestId, sourceToken, displayName: source.fileName, format: request.source.format });
+                if (hosted?.wishConflict) {
+                    return { status: 'rejected', code: BRIDGE_ERROR_CODES.WISH_VERSION_CONFLICT, committed: 'uncommitted' };
+                }
+                if (hosted?.error) throw hosted.error;
+                receipt = hosted?.receipt;
+            }
+            if (receipt?.result !== 'already-exists' && receipt?.result !== 'imported') {
+                return { status: 'failed', code: 'bridge-wish-failed', committed: 'pending-verification' };
+            }
+            const outcome = receipt.result === 'already-exists' ? 'alreadyPresent' : 'imported';
+            return {
+                status: 'completed',
+                code: 'ok',
+                committed: 'committed',
+                result: resultBody(store.readRecord(receipt.recordId), outcome, receipt.revision, store),
+            };
+        } catch (error) {
+            const failure = describeActionResult(error, error?.stage || 'wish', 'bridge-wish-failed');
+            return { status: 'failed', code: failure.error.code, committed: failure.committed };
+        } finally {
+            sourceRegistry.forget(sourceToken);
+        }
+    };
+}
+
+/**
+ * @param {{openAction: Function, wishAction?: Function, fallback?: Function}} options 动作执行器。
+ * @returns {Function} 按认领动作分发。未接线动作交给兜底。
+ */
+function createBridgeDispatchAction({ openAction, wishAction, fallback = defaultDispatchAction }) {
     if (typeof openAction !== 'function') throw new Error('[bridge] 缺少 open 动作执行器。');
     return async ({ requestId, request }) => {
         if (request?.action === 'open') return openAction({ requestId, request });
+        if (request?.action === 'addWish' && typeof wishAction === 'function') return wishAction({ requestId, request });
         return fallback({ requestId, request });
     };
 }
 
 /**
  * @param {{request: Object}} context 已认领请求。
- * @returns {{status: string, code: string, committed: string}|never} `addWish` 的显式拒绝回执；其他动作抛错。
+ * @returns {never} 抛出未接线动作错误，供扫描报告记录。
  */
 function defaultDispatchAction({ request }) {
-    if (request.action === 'addWish') return { ...ADD_WISH_UNSUPPORTED_RECEIPT };
     throw unwiredActionError(request.action);
 }
 
@@ -468,9 +500,9 @@ function createBridgeWakeController({ mailbox, runner, logger = console }) {
 
 module.exports = {
     BRIDGE_WAKE_FLAG,
-    ADD_WISH_UNSUPPORTED_RECEIPT,
     hasBridgeWakeFlag,
     createBridgeOpenAction,
+    createBridgeWishAction,
     createBridgeDispatchAction,
     createBridgeRunner,
     createBridgeWakeController,
