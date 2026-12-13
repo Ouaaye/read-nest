@@ -82,6 +82,11 @@ export async function loadVaultBooks(vault = globalThis.readnestDesktop.vault) {
             id: book.recordId,
             readingStatus: { active: 'reading', imported: 'unread' }[book.status] || book.status,
         };
+        // 读完是 record 附加字段（SPEC §28）：书架既有分区/统计按 readingStatus 过滤，
+        // 置真的记录改写为 finished；finishedAt 从 ISO 换算成渲染层毫秒，供既有“读完于”与周期统计直接消费。
+        if (book.isFinished === true) next.readingStatus = 'finished';
+        const finishedMilliseconds = toEpochMilliseconds(book.finishedAt);
+        if (finishedMilliseconds !== null) next.finishedAt = finishedMilliseconds;
         // 桌面记录的位置是阅读器继续阅读的唯一事实；打开前映射回既有阅读状态字段。
         if (position) {
             if (typeof position.cfi === 'string') next.lastCfi = position.cfi;
@@ -618,5 +623,37 @@ export async function appendVaultLog(vault = globalThis.readnestDesktop?.vault, 
         versionId,
         operationId: createVaultOperationId('log'),
         entries: [entry],
+    }));
+}
+
+/**
+ * 把读完标记写入 Main `SET_FINISHED` 通道（置真/取消两态同一入口）。
+ * 输入为金库桥、含 `recordId/versionId` 的书籍对象与布尔读完态。
+ * 输出为 Main 返回的回执（含 `revision` 与 `result.isFinished/finishedAt`）。
+ * 副作用：调用 `vault.setFinished` IPC，改写金库 record 的附加字段。
+ * 边界：缺桥、缺身份、非布尔入参或 Main 返回失败时抛错，不伪装成功。
+ *
+ * @param {Object} [vault] 桌面金库桥
+ * @param {{recordId: string, versionId: string}} book 桌面书架记录
+ * @param {boolean} isFinished 是否读完
+ * @returns {Promise<Object>} Main 回执
+ */
+export async function setVaultFinished(vault = globalThis.readnestDesktop?.vault, book, isFinished) {
+    if (!vault || typeof vault.setFinished !== 'function') {
+        throw new Error('当前环境不支持桌面金库读完标记写入。');
+    }
+    const recordId = book?.recordId;
+    const versionId = book?.versionId;
+    if (typeof recordId !== 'string' || !recordId || typeof versionId !== 'string' || !versionId) {
+        throw new Error('书籍缺少桌面记录键或版本 ID，无法写入读完标记。');
+    }
+    if (typeof isFinished !== 'boolean') {
+        throw new Error('读完标记必须是布尔值。');
+    }
+    return unwrap(await vault.setFinished({
+        recordId,
+        versionId,
+        isFinished,
+        operationId: createVaultOperationId('finish'),
     }));
 }

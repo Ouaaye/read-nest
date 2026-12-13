@@ -230,7 +230,11 @@ export function createPersistenceCoordinator(context = {}) {
     if (usesDesktopVault && snapshot && typeof snapshot === 'object') {
       persisted = { ...snapshot };
       delete persisted.notes;
-      // 段3a 期间 progress 与 readMinutes 仍随 saveBookNow 暂留 IndexedDB 副本，剥离归段3b 收尾。
+      // R024 全迁移完成：笔记、进度、时长与读完标记以金库 JSON 为唯一真源（SPEC §28），
+      // IndexedDB 只保留书源与展示缓存，重启后不得用旧副本覆盖金库回灌结果。
+      delete persisted.position;
+      delete persisted.readingStatus;
+      delete persisted.isFinished;
     }
     await db.saveBook(persisted);
     stamps.set(book.id, book.updatedAt);

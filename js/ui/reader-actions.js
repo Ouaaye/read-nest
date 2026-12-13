@@ -183,6 +183,12 @@ async function defaultLoadVaultProgressFacade() {
   return { saveVaultProgress, flushVaultProgress };
 }
 
+/** 懒加载桌面读完标记门面（`/vault-bookshelf.mjs`），网页态不触发该导入。 */
+async function defaultLoadVaultFinishedFacade() {
+  const { setVaultFinished } = await import('/vault-bookshelf.mjs');
+  return { setVaultFinished };
+}
+
 export function createReaderActions(options = {}) {
   const { state, lifecycleManager, sessionController, layoutController } = options;
   if (!state || typeof state !== 'object') throw new TypeError('缺少阅读器状态');
@@ -281,6 +287,16 @@ export function createReaderActions(options = {}) {
     }
     return vaultProgressFacadePromise;
   }
+  const loadVaultFinishedFacade = typeof persistence.loadVaultFinishedFacade === 'function'
+    ? persistence.loadVaultFinishedFacade
+    : defaultLoadVaultFinishedFacade;
+  let vaultFinishedFacadePromise = null;
+  function getVaultFinishedFacade() {
+    if (!vaultFinishedFacadePromise) {
+      vaultFinishedFacadePromise = Promise.resolve().then(loadVaultFinishedFacade);
+    }
+    return vaultFinishedFacadePromise;
+  }
   /** 桌面态直交 Main `SAVE_PROGRESS`（节流归 Main 400ms coalescer，渲染层不叠定时器）。 */
   function submitDesktopProgress(book, location) {
     if (!usesDesktopVault()) return;
@@ -317,6 +333,19 @@ export function createReaderActions(options = {}) {
       logger.warn?.('[reader-actions] 桌面进度冲刷失败', error);
       return false;
     }
+  }
+  /**
+   * 桌面态把读完标记写入金库（置真/取消同一入口）。
+   * 非桌面或缺记录身份时返回 false 且不加载门面；写入失败原样抛给调用方，
+   * 由 `markBookAsFinished` / `markBookAsUnfinished` 的回滚分支保持内存与金库一致。
+   */
+  async function commitDesktopFinished(book, isFinished) {
+    if (!usesDesktopVault()) return false;
+    if (typeof book?.recordId !== 'string' || !book.recordId
+      || typeof book?.versionId !== 'string' || !book.versionId) return false;
+    const { setVaultFinished } = await getVaultFinishedFacade();
+    await reportVaultCommit(() => setVaultFinished(globalThis.readnestDesktop?.vault, book, isFinished));
+    return true;
   }
   const isRestoringBackup = typeof persistence.isRestoringBackup === 'function'
     ? persistence.isRestoringBackup
@@ -656,6 +685,8 @@ export function createReaderActions(options = {}) {
 
       const persisted = deepToRaw(book);
       await saveBookNow(persisted);
+      // 桌面态读完以金库为唯一真源：门面失败直接进入下方回滚，内存不会被置成「假读完」。
+      await commitDesktopFinished(book, true);
       await lifecycleManager.setFinished(true);
       state.readSessionFinished = true;
       showToast(`🏆 《${book.title || '这本书'}》阅读记录已结算`);
@@ -669,6 +700,39 @@ export function createReaderActions(options = {}) {
       throw error;
     } finally {
       finishing = false;
+    }
+  }
+
+  /**
+   * 取消读完：清空完成态并同步金库（`SET_FINISHED isFinished=false` → finishedAt=null）。
+   * 不新增 UI 入口，供既有书架/阅读器状态入口复用；失败回滚内存字段，网页态只落整书保存。
+   *
+   * @param {Object} [book] 目标书籍，缺省当前阅读书。
+   * @returns {Promise<boolean>} 是否完成取消。
+   */
+  async function markBookAsUnfinished(book = state.currentBook) {
+    if (!book) return false;
+    const previous = {
+      isFinished: book.isFinished,
+      readingStatus: book.readingStatus,
+      finishedAt: book.finishedAt,
+      updatedAt: book.updatedAt,
+    };
+    try {
+      book.isFinished = false;
+      // 只把已读完的记录降回在读；imported/unread 等原状态不得被取消动作抬成 reading。
+      if (book.readingStatus === 'finished') book.readingStatus = 'reading';
+      book.finishedAt = null;
+      book.updatedAt = Number(now());
+      await saveBookNow(deepToRaw(book));
+      await commitDesktopFinished(book, false);
+      await lifecycleManager.setFinished(false);
+      state.readSessionFinished = false;
+      scheduleSync();
+      return true;
+    } catch (error) {
+      Object.assign(book, previous);
+      throw error;
     }
   }
 
@@ -705,6 +769,7 @@ export function createReaderActions(options = {}) {
     applyReaderTheme,
     getThemeConfig: buildThemeConfig,
     markBookAsFinished,
+    markBookAsUnfinished,
     finishCurrentBook,
     flushReadingSessionTime: sessionController.flushReadingSessionTime,
     cleanup,

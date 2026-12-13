@@ -43,6 +43,7 @@ const VAULT_CHANNELS = Object.freeze({
     FLUSH_PROGRESS: 'readnest:vault:flush-progress',
     APPEND_LOG: 'readnest:vault:append-log',
     WRITE_NOTE: 'readnest:vault:write-note',
+    SET_FINISHED: 'readnest:vault:set-finished',
     READ_NOTES: 'readnest:vault:read-notes',
     READ_SOURCE: 'readnest:vault:read-source',
     READ_COVER: 'readnest:vault:read-cover',
@@ -63,6 +64,9 @@ const SHELF_FIELDS = Object.freeze([
     'versionId',
     'status',
     'position',
+    // 读完是 record 附加字段（SPEC §28）；旧记录缺字段时投影为 null，由渲染层按 false 语义消费。
+    'isFinished',
+    'finishedAt',
     'createdAt',
     'updatedAt',
     'chapters',
@@ -523,6 +527,22 @@ function registerVaultIpcHandlers({ ipcMain, getMainWindow, services }) {
                 recordId: requireRecordId(payload.recordId),
                 versionId: requireVersionId(payload.versionId),
                 note: payload.note,
+            },
+        });
+    });
+
+    handle(VAULT_CHANNELS.SET_FINISHED, (payload) => {
+        if (!isPlainPayload(payload)) throw asVaultError('读完载荷必须是对象。');
+        // 布尔位在 Main 再守一次，避免字符串/缺省被当成一次「置真」写入。
+        if (typeof payload.isFinished !== 'boolean') throw asVaultError('读完标记必须是布尔值。');
+        return store.runCommand({
+            type: COMMAND_TYPES.SET_FINISHED,
+            operationId: requireOperationId(payload.operationId),
+            expectedRevision: store.currentRevision(),
+            payload: {
+                recordId: requireRecordId(payload.recordId),
+                versionId: requireVersionId(payload.versionId),
+                isFinished: payload.isFinished,
             },
         });
     });

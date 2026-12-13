@@ -101,6 +101,14 @@ function validateBookRecord(value) {
     if (!SUPPORTED_FORMATS.includes(value.format)) return { ok: false, reason: 'record-bad-format' };
     if (!isNonEmptyString(value.versionId)) return { ok: false, reason: 'record-bad-version' };
     if (!RECORD_STATUSES.includes(value.status)) return { ok: false, reason: 'record-bad-status' };
+    // 读完是 record 的附加字段（SPEC §28）：缺省等价 `false` / `null`，旧记录与旧备份无需迁移。
+    // 只在字段出现时校验类型，缺失不视为非法；status 枚举保持 wish|imported|active 不变。
+    if (value.isFinished !== undefined && typeof value.isFinished !== 'boolean') {
+        return { ok: false, reason: 'record-bad-finished' };
+    }
+    if (value.finishedAt !== undefined && value.finishedAt !== null && !isIsoTimestamp(value.finishedAt)) {
+        return { ok: false, reason: 'record-bad-finished-at' };
+    }
     if (!isNonEmptyString(value.conflictSlot)) return { ok: false, reason: 'record-bad-slot' };
     if (!isIsoTimestamp(value.createdAt)) return { ok: false, reason: 'record-bad-created-at' };
     if (!isIsoTimestamp(value.updatedAt)) return { ok: false, reason: 'record-bad-updated-at' };

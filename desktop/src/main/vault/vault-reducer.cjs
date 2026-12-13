@@ -6,7 +6,7 @@
  * 输出：`{ manifest, objects, sources, result }`；`objects` 是待发布的不可变 JSON 对象，`sources` 是本次新增的阅读副本引用。
  * 副作用：无；`manifest` 是当前清单的深拷贝，改动不污染调用方状态。
  * 边界：命令只描述「读到的清单 → 下一份清单」的差异，序列化、暂存、发布与指针替换全部由提交引擎负责；
- * 记录级写入一律校验 `recordId` 存在、`versionId` 与当前版本一致；进度/日志/笔记只接受 `active` 记录，
+ * 记录级写入一律校验 `recordId` 存在、`versionId` 与当前版本一致；进度/日志/笔记/读完标记只接受 `active` 记录，
  * 防止导入被当成成功打开或写入虚假进度。
  */
 
@@ -29,6 +29,7 @@ const COMMAND_TYPES = Object.freeze({
     SAVE_PROGRESS: 'saveProgress',
     APPEND_LOG: 'appendLog',
     WRITE_NOTE: 'writeNote',
+    SET_FINISHED: 'setFinished',
     CONFIRM_OPEN: 'confirmOpen',
     RESTORE_SNAPSHOT: 'restoreSnapshot',
 });
@@ -376,6 +377,30 @@ function applyCommand(state, command, { now }) {
         else record.notes.push(normalizedNote);
         record.updatedAt = createdAt;
         result = { noteId: note.id, isDeleted: normalizedNote.isDeleted, created: index < 0 };
+        return { manifest, objects, sources, result };
+    }
+
+    if (command.type === COMMAND_TYPES.SET_FINISHED) {
+        // 读完是 record 附加字段（SPEC §28），与 status 生命周期正交：双版本校验与 assertActive
+        // 口径对齐 WRITE_NOTE，wish 记录拒绝写入；revision 递增由上方通用清单头统一处理。
+        const record = requireRecord(manifest, payload.recordId);
+        assertVersion(record, payload.versionId);
+        assertActive(record);
+        if (typeof payload.isFinished !== 'boolean') {
+            throw createVaultError(VAULT_ERROR_CODES.INVALID_ARGUMENT, '读完标记必须是布尔值。', {
+                recordId: record.recordId,
+            });
+        }
+        record.isFinished = payload.isFinished;
+        // 完成时间不信任调用方时钟：置真盖本次提交时间，取消读完清空为 null。
+        record.finishedAt = payload.isFinished ? createdAt : null;
+        record.updatedAt = createdAt;
+        result = {
+            recordId: record.recordId,
+            versionId: record.versionId,
+            isFinished: record.isFinished,
+            finishedAt: record.finishedAt,
+        };
         return { manifest, objects, sources, result };
     }
 
