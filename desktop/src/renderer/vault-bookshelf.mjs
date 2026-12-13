@@ -627,6 +627,44 @@ export async function appendVaultLog(vault = globalThis.readnestDesktop?.vault, 
 }
 
 /**
+ * 确认桌面书架记录已成功打开，并回填金库确认的状态和版本。
+ * @param {{recordId: string, versionId: string, status?: string}} book 书架投影条目。
+ * @param {Object} [vault] 桌面金库桥。
+ * @returns {Promise<Object>} Main 提交回执，或同版本已 active 时无 revision 的 no-op 回执。
+ * @throws {Error} 桥不可用、身份缺失或金库拒绝时抛出可观测错误。
+ */
+export async function confirmVaultOpen(book, vault = globalThis.readnestDesktop?.vault) {
+    if (typeof vault?.confirmOpen !== 'function') {
+        throw new Error('当前环境不支持桌面金库确认打开。');
+    }
+    const { recordId, versionId } = book || {};
+    if (typeof recordId !== 'string' || !recordId || typeof versionId !== 'string' || !versionId) {
+        throw new Error('书籍缺少桌面记录键或版本 ID，无法确认打开。');
+    }
+    const envelope = await vault.confirmOpen({
+        recordId,
+        versionId,
+        operationId: createVaultOperationId('open'),
+    });
+    if (envelope?.ok !== true) {
+        if (envelope?.code === 'status-not-active' && envelope.detail?.status === 'active') {
+            book.status = 'active';
+            return { skipped: true, result: { recordId, versionId, status: book.status } };
+        }
+        const error = new Error(envelope?.message || envelope?.code || '桌面金库未返回有效结果。');
+        error.code = envelope?.code;
+        throw error;
+    }
+    const receipt = envelope.value;
+    if (receipt?.result?.status !== 'active' || typeof receipt.result.versionId !== 'string' || !receipt.result.versionId) {
+        throw new Error('桌面金库未返回有效的确认打开回执。');
+    }
+    book.status = receipt.result.status;
+    book.versionId = receipt.result.versionId;
+    return receipt;
+}
+
+/**
  * 把读完标记写入 Main `SET_FINISHED` 通道（置真/取消两态同一入口）。
  * 输入为金库桥、含 `recordId/versionId` 的书籍对象与布尔读完态。
  * 输出为 Main 返回的回执（含 `revision` 与 `result.isFinished/finishedAt`）。

@@ -277,6 +277,10 @@ export function createReaderActions(options = {}) {
   const reportVaultCommit = typeof persistence.reportVaultCommit === 'function'
     ? persistence.reportVaultCommit
     : task => Promise.resolve().then(task);
+  const loadVaultOpenFacade = typeof persistence.loadVaultOpenFacade === 'function'
+    ? persistence.loadVaultOpenFacade
+    : () => import('/vault-bookshelf.mjs');
+  let reportVaultOpen = reportVaultCommit;
   const loadVaultProgressFacade = typeof persistence.loadVaultProgressFacade === 'function'
     ? persistence.loadVaultProgressFacade
     : defaultLoadVaultProgressFacade;
@@ -612,6 +616,16 @@ export function createReaderActions(options = {}) {
         chapterIndex: Number.isInteger(jump.chapter) ? jump.chapter : undefined,
       });
       setAdapter(result.adapter, result.route);
+      if (usesDesktopVault() && book.recordId) {
+        try {
+          await reportVaultOpen(async () => {
+            const { confirmVaultOpen } = await loadVaultOpenFacade();
+            return confirmVaultOpen(book);
+          });
+        } catch (error) {
+          logger.warn?.('[reader-actions] 桌面确认打开失败', book.recordId, error);
+        }
+      }
       state.toc = resolveOpenToc(book, result.meta?.toc, flattenToc, {
         allowFallback: Boolean(globalThis.readnestDesktop),
       });      rebuildTocFollowIndex(book, result.meta);
@@ -770,6 +784,10 @@ export function createReaderActions(options = {}) {
     getThemeConfig: buildThemeConfig,
     markBookAsFinished,
     markBookAsUnfinished,
+    /** @param {Function} reporter 确认打开的金库保存状态上报器。 */
+    setVaultOpenCommitReporter(reporter) {
+      reportVaultOpen = reporter;
+    },
     finishCurrentBook,
     flushReadingSessionTime: sessionController.flushReadingSessionTime,
     cleanup,

@@ -6,7 +6,8 @@
  * 输出：每个通道返回 `{ ok: true, value }` 或 `{ ok: false, code, message }`；错误码不跨 IPC 丢失。
  * 副作用：注册 IPC 处理器；`choose` 打开系统目录选择器；拒绝与失败写一条可观测日志（不含机器绝对路径）。
  * 边界：没有通用通道、没有文件路径参数；渲染进程只能拿书源令牌与记录键，路径校验与文件选择都在 Main；
- * 失败信封只回稳定码与可展示文案，`detail` 里的绝对路径只留在 Main 日志，不跨进程外泄。
+ * 失败信封返回稳定码与可展示文案，确认打开另可返回固定的 `detail.status: 'active'`。
+ * `detail` 里的绝对路径只留在 Main 日志，不跨进程外泄。
  */
 
 'use strict';
@@ -43,6 +44,7 @@ const VAULT_CHANNELS = Object.freeze({
     FLUSH_PROGRESS: 'readnest:vault:flush-progress',
     APPEND_LOG: 'readnest:vault:append-log',
     WRITE_NOTE: 'readnest:vault:write-note',
+    CONFIRM_OPEN: 'readnest:vault:confirm-open',
     SET_FINISHED: 'readnest:vault:set-finished',
     READ_NOTES: 'readnest:vault:read-notes',
     READ_SOURCE: 'readnest:vault:read-source',
@@ -331,6 +333,11 @@ function registerVaultIpcHandlers({ ipcMain, getMainWindow, services }) {
             try {
                 return { ok: true, value: await handler(payload) };
             } catch (error) {
+                // 只透传幂等分支需要的固定状态值。门面据此把重开结算为 no-op。
+                if (channel === VAULT_CHANNELS.CONFIRM_OPEN && isVaultError(error)
+                    && error.code === VAULT_ERROR_CODES.STATUS_NOT_ACTIVE && error.detail?.status === 'active') {
+                    return { ...failure(error.code, error.message), detail: { status: 'active' } };
+                }
                 return toFailure(channel, error);
             }
         });
@@ -527,6 +534,19 @@ function registerVaultIpcHandlers({ ipcMain, getMainWindow, services }) {
                 recordId: requireRecordId(payload.recordId),
                 versionId: requireVersionId(payload.versionId),
                 note: payload.note,
+            },
+        });
+    });
+
+    handle(VAULT_CHANNELS.CONFIRM_OPEN, (payload) => {
+        if (!isPlainPayload(payload)) throw asVaultError('确认打开载荷必须是对象。');
+        return store.runCommand({
+            type: COMMAND_TYPES.CONFIRM_OPEN,
+            operationId: requireOperationId(payload.operationId),
+            expectedRevision: store.currentRevision(),
+            payload: {
+                recordId: requireRecordId(payload.recordId),
+                versionId: requireVersionId(payload.versionId),
             },
         });
     });
