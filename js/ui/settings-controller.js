@@ -40,6 +40,7 @@ import {
   AI_SKILLS_MODAL_TEMPLATE,
   LAUNCHER_SETTINGS_SECTION,
 } from '../templates/settings-templates.js';
+import { BOOKSHELF_LAUNCHER_SECTION } from '../templates/bookshelf-template.js';
 
 /** 模板字符串已迁至 templates/settings-templates.js；此处保留同值门面导出。 */
 export {
@@ -54,7 +55,8 @@ export {
  * @returns {string} 交给 Vue 编译的模板。
  */
 export function resolveLauncherSettingsTemplate(template) {
-  return globalThis.readnestDesktop?.launcher ? template : template.replace(LAUNCHER_SETTINGS_SECTION, '');
+  if (globalThis.readnestDesktop?.launcher) return template;
+  return template.replace(LAUNCHER_SETTINGS_SECTION, '').replace(BOOKSHELF_LAUNCHER_SECTION, '');
 }
 
 /** 保留既有导出路径；统一实现位于 utils/raw.js。 */

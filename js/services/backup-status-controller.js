@@ -71,6 +71,26 @@ export function formatBackupTime(timestamp) {
 }
 
 /**
+ * 桌面保存胶囊短格式：当日 `HH:mm`，跨天回显 `MM/DD HH:mm`。
+ *
+ * @param {number} timestamp 毫秒时间戳。
+ * @param {number} currentTimestamp 当前时间源值。
+ * @returns {string} 合法时间返回短格式，非法值返回空字符串。
+ */
+function formatDesktopBackupTime(timestamp, currentTimestamp) {
+    if (!Number.isFinite(timestamp) || timestamp <= 0) return '';
+    const date = new Date(timestamp);
+    if (Number.isNaN(date.getTime())) return '';
+    const current = new Date(currentTimestamp);
+    const sameDay = Number.isFinite(current.getTime())
+        && date.getFullYear() === current.getFullYear()
+        && date.getMonth() === current.getMonth()
+        && date.getDate() === current.getDate();
+    const datePart = sameDay ? '' : `${pad2(date.getMonth() + 1)}/${pad2(date.getDate())} `;
+    return `${datePart}${pad2(date.getHours())}:${pad2(date.getMinutes())}`;
+}
+
+/**
  * 创建本地自动备份状态控制器。
  *
  * @param {Object} [options]
@@ -119,12 +139,16 @@ export function createBackupStatusController(options = {}) {
      */
     function buildViewModel(stateValue, timestamp) {
         const time = stateValue === BACKUP_STATES.OK ? formatBackupTime(timestamp) : '';
+        const desktopTime = usesDesktopVault
+            && (stateValue === BACKUP_STATES.IDLE || stateValue === BACKUP_STATES.OK)
+            ? formatDesktopBackupTime(timestamp, Number(now())) : '';
+        const desktopLabel = desktopTime ? `已保存 ${desktopTime}` : DESKTOP_LABELS[stateValue];
         const title = stateValue === BACKUP_STATES.OK && time
             ? `最近写入本地成功：${time}`
             : usesDesktopVault ? `本地保存 · ${DESKTOP_LABELS[stateValue]}` : TITLES[stateValue];
         return {
             state: stateValue,
-            label: (usesDesktopVault ? DESKTOP_LABELS : LABELS)[stateValue],
+            label: usesDesktopVault ? desktopLabel : LABELS[stateValue],
             title,
             tone: TONES[stateValue] || TONES[BACKUP_STATES.UNBOUND],
             busy: stateValue === BACKUP_STATES.WRITING,
@@ -193,6 +217,7 @@ export function createBackupStatusController(options = {}) {
             return;
         }
         if (!wasBound || status.value === BACKUP_STATES.UNBOUND) setStatus(BACKUP_STATES.IDLE);
+        else if (usesDesktopVault) refreshViewModel();
     }
 
     /**
@@ -281,7 +306,7 @@ export function createBackupStatusController(options = {}) {
      */
     async function settle(id, outcome) {
         pending.delete(id);
-        if (!outcome.skipped) outcomes.set(id, outcome);
+        outcomes.set(id, outcome);
         if (outcome.ok && !outcome.skipped) {
             const stamp = Number(now());
             if (Number.isFinite(stamp) && stamp > 0) {

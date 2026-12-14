@@ -5,6 +5,15 @@
 
 import { bookDetailTemplate } from './modals-template.js';
 
+/** 桌面打开书架按钮及分隔空行；网页入口编译前由设置模板解析器整段移除。 */
+export const BOOKSHELF_LAUNCHER_SECTION = `\
+        <button type="button" data-testid="shelf-open-launcher"
+                class="wr-shelf-btn px-3 py-1.5 rounded-full text-xs"
+                style="border-color:var(--shelf-border-color)"
+                :disabled="shelfLauncherBusy" :aria-busy="shelfLauncherBusy"
+                @click="openShelfLauncher">📚 打开书架</button>
+`;
+
 export const bookshelfTemplate = /* html */ `\
   <!-- ═════════ 书架 ═════════ -->
   <div v-if="state.view === 'shelf'" class="min-h-screen"
@@ -21,7 +30,7 @@ export const bookshelfTemplate = /* html */ `\
                 @click="onImportClick(fileInput)">＋ 导入</button>
         <button class="wr-shelf-btn px-3 py-1.5 rounded-full text-sm"
                 @click="toggleBatchMode()">{{ state.isBatchMode ? '完成' : '管理' }}</button>
-        <button class="wr-shelf-btn px-3 py-1.5 rounded-full text-sm"
+${BOOKSHELF_LAUNCHER_SECTION}        <button class="wr-shelf-btn px-3 py-1.5 rounded-full text-sm"
                 @click="setShelfTheme(state.shelfTheme === 'theme-shelf-dark' ? 'theme-shelf-light' : 'theme-shelf-dark')">
           {{ state.shelfTheme === 'theme-shelf-dark' ? '☀️' : '🌙' }}</button>
         <div class="flex flex-wrap items-center gap-2" data-testid="shelf-sync-status-group">
@@ -96,20 +105,20 @@ export const bookshelfTemplate = /* html */ `\
 
           <!-- 子模块 1：阅读节奏区 -->
           <div class="flex-1 min-w-0 flex flex-col justify-between">
-            <div class="flex flex-col gap-1 md:flex-row md:items-center md:justify-between text-[11px] font-mono md:gap-3 mb-2 md:h-4 md:leading-4 md:whitespace-nowrap" style="color:var(--shelf-text-secondary)">
+            <div class="flex flex-col gap-1 md:flex-row md:items-center md:justify-between text-xs md:gap-3 mb-2 md:h-4 md:leading-4 md:whitespace-nowrap" style="color:var(--shelf-text-secondary)">
               <span class="font-medium shrink-0" style="color:var(--shelf-text-primary)">阅读节奏</span>
               <div class="flex items-center gap-1.5 min-w-0">
                 <select
                   :value="state.readingPeriod"
                   @change="setReadingPeriod($event.target.value)"
-                  class="wr-shelf-select w-full md:w-auto border rounded px-1 py-0.5 text-[9px] md:text-[10px] focus:outline-none">
+                  class="wr-shelf-select w-full md:w-auto border rounded px-2 py-1 text-xs focus:outline-none">
                   <option value="all">近 3 个月 (指标全量) ▾</option>
                   <option value="quarter">近 3 个月</option>
                   <option value="half">近半年</option>
                   <option value="ytd">今年 (YTD)</option>
                   <option value="year">近 1 年</option>
                 </select>
-                <span class="hidden md:inline text-[10px]" style="color:var(--shelf-text-secondary)">近 12 周</span>
+                <span style="color:var(--shelf-text-secondary)" class="hidden md:inline text-xs">近 12 周</span>
               </div>
             </div>
 
@@ -128,13 +137,13 @@ export const bookshelfTemplate = /* html */ `\
 
           <!-- 子模块 2：拾遗重温区（必须与热力图并排在同一卡片内） -->
           <div v-if="currentStaleBook" class="flex-1 min-w-0 md:flex-none md:w-[260px] flex flex-col justify-between">
-            <div class="flex flex-col gap-1 md:flex-row md:items-center md:justify-between text-[11px] font-mono mb-2 md:h-4 md:leading-4 md:whitespace-nowrap">
+            <div class="flex flex-col gap-1 md:flex-row md:items-center md:justify-between text-xs mb-2 md:h-4 md:leading-4 md:whitespace-nowrap">
               <span class="font-bold flex items-center gap-1.5 shrink-0" style="color:var(--shelf-text-primary)">
                 <span>📖</span>
                 <span>拾遗重温</span>
               </span>
               <span
-                class="text-amber-400 font-mono text-[9px] md:text-[10px] cursor-help bg-amber-400/10 px-1.5 py-0.2 rounded border border-amber-400/20 truncate max-w-full md:max-w-none md:ml-2"
+                class="text-amber-400 text-xs cursor-help bg-amber-400/10 px-1.5 py-0.2 rounded border border-amber-400/20 truncate max-w-full md:max-w-none md:ml-2"
                 :title="currentStaleBook.tipTitle || ''">
                 {{ currentStaleBook.tipText || '🌟 待开启阅读' }}
               </span>
@@ -155,7 +164,7 @@ export const bookshelfTemplate = /* html */ `\
                 <div class="text-[11px] md:text-xs font-bold truncate" :title="currentStaleBook.book.title" style="color:var(--shelf-text-primary)">
                   {{ currentStaleBook.book.title }}
                 </div>
-                <div class="text-[9px] md:text-[10px] font-mono truncate mt-0.5" style="color:var(--shelf-text-secondary)">
+                <div class="text-xs truncate mt-0.5" style="color:var(--shelf-text-secondary)">
                   {{ currentStaleBook.book.author || '未知作者' }}
                 </div>
               </div>

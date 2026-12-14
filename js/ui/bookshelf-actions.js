@@ -148,6 +148,7 @@ function markBookFinishedInBatch(book, finishedAt) {
  * @param {Function} [context.beforeDeleteBooks] 删除前清理挂起任务
  * @param {Function} [context.onBooksDeleted] 数据库删除成功后通知索引镜像放行
  * @param {Object} [context.storage] localStorage 兼容门面
+ * @param {Function} [context.openSettings] 桌面书架未绑定时打开既有设置弹窗
  * @returns {Object} 书架动作方法集合
  */
 export function createBookshelfActions(context = {}) {
@@ -196,6 +197,7 @@ export function createBookshelfActions(context = {}) {
     : (message, value) => globalThis.prompt?.(message, value);
   const persistPreferences = () => context.persistPreferences?.();
   const getShelf = () => context.shelf || null;
+  const openSettings = () => context.openSettings?.();
   const setTimer = typeof context.setTimeout === 'function' ? context.setTimeout : globalThis.setTimeout;
   const readingBoardTimer = context.readingBoardTimer || {
     setTimeout: (...args) => setTimer(...args),
@@ -1475,6 +1477,43 @@ export function createBookshelfActions(context = {}) {
     return next;
   }
 
+  /**
+   * 打开已绑定的外部书架；未绑定时引导用户前往设置页完成联动。
+   * @returns {Promise<void>} 桥接结果由 toast 与状态位反馈，不向调用方抛出。
+   */
+  async function openShelfLauncher() {
+    if (state.shelfLauncherBusy) return;
+    state.shelfLauncherBusy = true;
+    try {
+      const launcher = globalThis.readnestDesktop?.launcher;
+      if (typeof launcher?.status !== 'function' || typeof launcher.open !== 'function') {
+        toast('桌面书架联动桥未就绪');
+        openSettings();
+        return;
+      }
+      const response = await launcher.status();
+      const receipt = response?.ok === true ? response.value : response;
+      if (receipt?.state !== 'bound') {
+        toast('先到 设置 → 书架联动 绑定书架');
+        openSettings();
+        return;
+      }
+      const openResponse = await launcher.open();
+      const openReceipt = openResponse?.ok === true ? openResponse.value : openResponse;
+      if (openResponse?.ok === false || openReceipt?.opened !== true) {
+        const code = openResponse?.code || openReceipt?.code || 'launcher-open-failed';
+        const message = openResponse?.message || openReceipt?.message || '系统浏览器未能打开书架';
+        toast(`${code}：${message}`);
+        return;
+      }
+      toast('已打开书架');
+    } catch (error) {
+      toast(`${error?.code || 'launcher-open-failed'}：${error?.message || String(error)}`);
+    } finally {
+      state.shelfLauncherBusy = false;
+    }
+  }
+
   return {
     enterBatchMode,
     exitBatchMode,
@@ -1504,6 +1543,7 @@ export function createBookshelfActions(context = {}) {
     executeDeleteBooks,
     batchDeleteBooks,
     setShelfViewMode,
+    openShelfLauncher,
     entryKey,
     mountBook,
     tagOptions,

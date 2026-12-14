@@ -1347,7 +1347,9 @@ export class FoliateAdapter {
             title: pickText(detail.tocItem?.label),
             // 目录跟随依赖：tocItem 与 book.toc 同源，href 可与展平目录精确对齐。
             tocHref: String(detail.tocItem?.href ?? ''),
-            percent: Math.round((detail.fraction ?? 0) * 10000) / 100,
+            percent: total > 0
+                ? Math.round(((index + (detail.fraction ?? 0)) / total) * 10000) / 100
+                : Math.round((detail.fraction ?? 0) * 10000) / 100,
             cfi: detail.cfi || '',
         };
         this._lastLocation = loc;

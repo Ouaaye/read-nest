@@ -33,6 +33,7 @@ export function createBookshelfRuntime(context = {}) {
     getCandidateBooks: context.getCandidateBooks,
     confirm: (message) => Promise.resolve(context.windowObj?.confirm?.(message)),
     prompt: (message, value) => context.windowObj?.prompt?.(message, value),
+    openSettings: () => getModal()?.openSettings?.(),
     HeatmapRenderer: context.HeatmapRenderer,
     computeReadingHeatmap: context.computeReadingHeatmap,
     getHeatmapHost: () => context.heatmapHost?.value,
