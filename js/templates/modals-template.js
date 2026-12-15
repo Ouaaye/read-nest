@@ -11,9 +11,11 @@ export const bookDetailTemplate = /* html */ `\
       <div class="w-full max-w-md rounded-2xl p-6 shadow-xl" role="dialog" aria-modal="true" aria-label="书籍详情"
            style="background:var(--shelf-bg-card);color:var(--shelf-text-primary)">
         <div class="flex gap-4">
-          <div class="book-spine-effect w-28 shrink-0 rounded-lg overflow-hidden p-3 pl-5 text-white text-sm font-semibold flex items-end"
-               style="aspect-ratio:3/4" :style="coverStyle(detailBook)">
-            <span style="display:-webkit-box;-webkit-line-clamp:4;-webkit-box-orient:vertical;overflow:hidden">{{ detailBook.title }}</span></div>
+          <div class="book-spine-effect relative w-28 shrink-0 rounded-lg overflow-hidden p-3 pl-5 text-white text-sm font-semibold flex items-end"
+               style="aspect-ratio:3/4" :style="detailBook.coverImage ? {} : coverStyle(detailBook)">
+            <img v-if="detailBook.coverImage" :src="detailBook.coverImage" :alt="detailBook.title" class="absolute inset-0 w-full h-full object-cover">
+            <span v-else class="w-full" style="display:-webkit-box;-webkit-line-clamp:4;-webkit-box-orient:vertical;overflow:hidden;overflow-wrap:anywhere;word-break:break-word">{{ detailBook.title }}</span>
+          </div>
           <div class="min-w-0 flex-1 space-y-1.5 text-sm">
             <h2 class="text-lg font-semibold leading-snug">{{ detailBook.title }}</h2>
             <p style="color:var(--shelf-text-secondary)">{{ detailBook.author || '未知作者' }}</p>
