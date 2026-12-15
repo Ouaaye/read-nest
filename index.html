@@ -3,6 +3,9 @@
 
 <head>
     <meta charset="UTF-8">
+    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' https://unpkg.com https://cdn.tailwindcss.com https://cdn.jsdelivr.net https://cdnjs.cloudflare.com blob: 'unsafe-inline' 'unsafe-eval'; style-src 'self' 'unsafe-inline' https://unpkg.com https://cdn.tailwindcss.com https://cdn.jsdelivr.net https://fonts.googleapis.com data:; img-src 'self' data: blob: https:; font-src 'self' data: blob: https://cdn.jsdelivr.net https://fonts.gstatic.com; connect-src 'self' https: blob: data:; worker-src 'self' blob: https://cdnjs.cloudflare.com https://cdn.jsdelivr.net https://unpkg.com; frame-src 'self' blob:; object-src 'none'; base-uri 'self'">
+    <!-- R038 CSP 取舍①：script-src 保留 'unsafe-inline'（Vue 运行时与 foliate 样式注入面）与 'unsafe-eval'（Vue 全局构建字符串模板编译必需，零构建口径下无法预编译），后续收紧另轮。
+         R038 CSP 取舍②：connect-src 保留 https: 通配（用户自定义 AI baseUrl 等不可枚举），仅断 http:/ws: 明文外传；残余信任边界见 SPEC §29。 -->
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>ReadNest</title>
     <link rel="icon" type="image/svg+xml"
