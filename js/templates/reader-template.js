@@ -53,9 +53,9 @@ export const readerTemplate = /* html */ `\
 
       <!-- 右段：主题、排版、导出与伴读四个入口 -->
       <div class="flex items-center space-x-2 flex-1 justify-end min-w-0">
-        <label class="relative px-3 py-1.5 rounded-full border text-xs transition hover:opacity-80 cursor-pointer shrink-0 hidden sm:block"
+        <label class="relative px-2.5 sm:px-3 py-1.5 rounded-full border text-xs transition hover:opacity-80 cursor-pointer shrink-0"
                style="background:var(--reader-bg-elevated);color:var(--reader-text-main);border-color:var(--reader-border-line)">
-          <span><span class="shrink-0" v-html="icon('palette', { size: 14 })" aria-hidden="true"></span> 主题 ▾</span>
+          <span><span class="shrink-0" v-html="icon('palette', { size: 14 })" aria-hidden="true"></span><span class="hidden sm:inline"> 主题 ▾</span></span>
           <select :value="state.readerTheme" @change="setReaderTheme($event.target.value)" class="absolute inset-0 h-full w-full opacity-0 cursor-pointer" aria-label="阅读主题">
             <option v-for="(t, id) in READER_THEMES" :key="id" :value="id">{{ t.name || id }}</option>
           </select>
@@ -111,9 +111,9 @@ export const readerTemplate = /* html */ `\
           </div>
         </div>
 
-        <button @click="exportNotes()" class="px-3 py-1.5 rounded-full border text-xs transition hover:opacity-80 cursor-pointer shrink-0 hidden sm:block"
+        <button type="button" @click="exportNotes()" aria-label="导出笔记" class="px-2.5 sm:px-3 py-1.5 rounded-full border text-xs transition hover:opacity-80 cursor-pointer shrink-0"
                 style="background:var(--reader-bg-elevated);color:var(--reader-text-main);border-color:var(--reader-border-line)">
-          <span class="shrink-0" v-html="icon('download', { size: 14 })" aria-hidden="true"></span> 导出
+          <span class="shrink-0" v-html="icon('download', { size: 14 })" aria-hidden="true"></span><span class="hidden sm:inline"> 导出</span>
         </button>
 
         <button @click="togglePanel('right')" class="px-3 py-1.5 rounded-full wr-reader-accent-bg text-xs font-medium transition cursor-pointer shrink-0"
@@ -198,7 +198,7 @@ export const readerTemplate = /* html */ `\
                 <div class="flex items-center gap-3 shrink-0">
                 <button class="wr-reader-accent-hover" @click="editNoteComment(n)">想法</button>
                 <button class="wr-reader-accent-hover" @click="askAIAboutNote(n)">问 AI</button>
-                <button class="hover:text-red-400" @click="deleteNote(n)">删除</button>
+                <button class="hover:text-red-400" @click="requestDeleteNote(n)">删除</button>
                 </div>
               </div>
             </div>

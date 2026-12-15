@@ -13,6 +13,7 @@ const CFI_RESOLVE_TIMEOUT_MS = 3000;
 const QUOTE_COLLAPSE_THRESHOLD = 100;
 const COLORS = ['yellow', 'blue', 'pink', 'green', 'purple'];
 const STYLES = Object.freeze(Object.keys(HIGHLIGHT_STYLES));
+const DELETE_NOTE_CONFIRM_MESSAGE = '删除这条笔记？删除后无法恢复。';
 const readValue = value => value && typeof value === 'object' && 'value' in value ? value.value : value;
 const escapeHtml = value => String(value ?? '').replace(/&/gu, '&amp;').replace(/</gu, '&lt;')
   .replace(/>/gu, '&gt;').replace(/"/gu, '&quot;').replace(/'/gu, '&#39;');
@@ -546,6 +547,34 @@ export function createReaderNotesController(context = {}) {
     return true;
   }
 
+  /**
+   * 笔记删除确认门：优先使用宿主注入的 confirm，其次回退原生 confirm；
+   * 缺失、取消、非严格 true 或抛错一律 fail closed，不进入删除执行函数。
+   * @returns {Promise<boolean>} 仅在用户明确确认时返回 true。
+   */
+  async function confirmNoteDeletion() {
+    const confirmFn = typeof context.confirm === 'function'
+      ? context.confirm
+      : typeof globalThis.confirm === 'function' ? globalThis.confirm.bind(globalThis) : null;
+    if (!confirmFn) return false;
+    try {
+      return (await confirmFn(DELETE_NOTE_CONFIRM_MESSAGE)) === true;
+    } catch {
+      return false;
+    }
+  }
+
+  /**
+   * 笔记面板删除入口：先过确认门，确认后才转交既有 deleteNote 执行；
+   * 删除执行函数本体与金库写入路径保持零改动。
+   * @param {Object|string} noteOrId 待删除笔记对象或 id。
+   * @returns {Promise<boolean>} 确认并完成删除返回 true，取消或失败返回 false。
+   */
+  async function requestDeleteNote(noteOrId) {
+    if (!(await confirmNoteDeletion())) return false;
+    return deleteNote(noteOrId);
+  }
+
   async function applyHighlight(styleType = DEFAULT_STYLE, options = {}) {
     // 已有笔记：选区分支让位于显式 noteId 原位更新，避免折叠选区被“文本为空”拦下。
     // 仅认工具栏回传的 selection.noteId，杜绝旧编辑态残留误改上一条笔记。
@@ -783,7 +812,7 @@ export function createReaderNotesController(context = {}) {
     selectionMenu, inlineEditingNoteId, inlineEditingDraft, noteTextarea, handleTextSelection,
     handleContextMenuSelection, copySelectedText, applyHighlight, updateNoteFormat, openFloatingNoteEditor,
     confirmSaveFloatingNote, removeCurrentEditingHighlight, handleHighlightClick, startInlineNoteEdit,
-    saveInlineNoteEdit, hasThought, getThoughtText, formatTimestamp, upsertHighlightOrNote, deleteNote,
+    saveInlineNoteEdit, hasThought, getThoughtText, formatTimestamp, upsertHighlightOrNote, requestDeleteNote, deleteNote,
     isLongNoteQuote, isNoteQuoteExpanded, toggleNoteQuoteExpanded,
     renderParagraphWithHighlights, refreshHighlights, flushHighlights, jumpToNote, editNoteComment, closeReaderComment,
     saveNotePatch,
