@@ -21,6 +21,7 @@
 
 import { STORAGE_KEYS } from '../config/constants.js';
 import { MORANDI_COLORS } from '../config/themes.js';
+import { icon } from './icons.js';
 
 export { MORANDI_COLORS };
 
@@ -556,9 +557,9 @@ export class SelectionToolbar {
     const bar = this._el('div', 'wr-selection-toolbar__bar');
     Object.assign(bar.style, { display: 'flex', gap: '2px', padding: '4px' });
     bar.appendChild(this._button('高亮', 'highlight', () => this._emitHighlight(this._prefs)));
-    bar.appendChild(this._button('▾', 'palette', () => this._togglePalette(), '更多颜色与样式'));
+    bar.appendChild(this._button(`${icon('palette', { size: 14 })}`, 'palette', () => this._togglePalette(), '更多颜色与样式'));
     bar.appendChild(this._button('想法', 'comment', () => this._toggleComment()));
-    bar.appendChild(this._button('🤖 问 AI', 'ai', () => {
+    bar.appendChild(this._button(`${icon('bot', { size: 14 })} 问 AI`, 'ai', () => {
       this._emit({ type: 'ai' });
       this.hide();
     }, '将选中文字送入 AI 伴读'));
@@ -887,13 +888,18 @@ export class SelectionToolbar {
     return box;
   }
 
-  /** 构造带统一样式的按钮 */
+  /** 构造带统一样式的按钮；label 含内联 SVG 图标串时按 HTML 渲染，其余保持纯文本。 */
   _button(label, name, onClick, title) {
     const b = this._el('button', 'wr-selection-toolbar__btn');
     b.setAttribute('type', 'button');
     b.setAttribute('data-action', name);
-    if (title) b.setAttribute('title', title);
-    b.textContent = label;
+    if (title) {
+      b.setAttribute('title', title);
+      b.setAttribute('aria-label', title);
+    }
+    const content = String(label ?? '');
+    if (content.trimStart().startsWith('<svg ')) b.innerHTML = content;
+    else b.textContent = content;
     Object.assign(b.style, {
       background: 'transparent', color: 'inherit', border: '0', borderRadius: '6px',
       padding: '6px 10px', cursor: 'pointer',
@@ -916,7 +922,7 @@ export class SelectionToolbar {
 
     let back = this._palette.querySelector('[data-action="palette-back"]');
     if (!back) {
-      back = this._button('‹ 返回', 'palette-back', () => {
+      back = this._button(`${icon('chevronLeft', { size: 14 })} 返回`, 'palette-back', () => {
         this._togglePalette();
       });
       this._palette.prepend(back);
