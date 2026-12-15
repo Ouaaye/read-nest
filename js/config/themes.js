@@ -103,17 +103,17 @@ export const MORANDI_COLORS = Object.freeze({
  * @typedef {Object} HighlightColor
  * @property {string} key        颜色键名，持久化到笔记数据中，一经发布不可更改
  * @property {string} name       设置面板展示名称
- * @property {string} lineColor  下划线/波浪线色，rgba，100% 不透明高饱和
- * @property {string} maskColor  马克笔背景色，rgba，透明度 0.30（0.28~0.32 安全区间）
+ * @property {string} lineColor  下划线/波浪线色，rgba，纸感 100% 不透明莫兰迪主题色
+ * @property {string} maskColor  马克笔背景色，rgba，纸感透明 0.40~0.42（炭黑覆盖见 CSS Token）
  * @property {string} cssVarLine 对应 css/themes.css 中的 line 变量名
  * @property {string} cssVarMask 对应 css/themes.css 中的 mask 变量名
  */
 
 /**
- * 划线高亮色列表（高饱和明亮色矩阵）。
+ * 划线高亮色列表（莫兰迪五色纸感默认值）。
  *
- * 透明度取值说明：line 1.0（不透明描边保证笔画锐利）/ mask 0.30，
- * mask 严格落在 0.28~0.32 区间——马克笔提纯的同时保证正文轮廓清晰，绝不遮字。
+ * 透明度取值说明：line 1.0（不透明描边保证笔画锐利）/ mask 0.40~0.42，
+ * 炭黑夜读态由 [data-reader-theme="charcoal"] 覆盖为 0.26~0.28 透光带。
  * 数组顺序即选色器展示顺序，首项为默认高亮色。
  *
  * @type {ReadonlyArray<Readonly<HighlightColor>>}
@@ -122,40 +122,40 @@ export const HIGHLIGHT_COLORS = Object.freeze([
   Object.freeze({
     key: 'yellow',
     name: '奶油杏黄',
-    lineColor: 'rgba(255, 179, 0, 1)',
-    maskColor: 'rgba(255, 193, 7, 0.30)',
+    lineColor: 'rgba(214, 158, 46, 1)',
+    maskColor: 'rgba(240, 198, 116, 0.40)',
     cssVarLine: '--hl-yellow-line',
     cssVarMask: '--hl-yellow-mask',
   }),
   Object.freeze({
     key: 'blue',
     name: '雾霾浅蓝',
-    lineColor: 'rgba(59, 130, 246, 1)',
-    maskColor: 'rgba(59, 130, 246, 0.30)',
+    lineColor: 'rgba(122, 152, 196, 1)',
+    maskColor: 'rgba(154, 180, 214, 0.40)',
     cssVarLine: '--hl-blue-line',
     cssVarMask: '--hl-blue-mask',
   }),
   Object.freeze({
     key: 'pink',
     name: '浅樱柔粉',
-    lineColor: 'rgba(236, 72, 153, 1)',
-    maskColor: 'rgba(236, 72, 153, 0.30)',
+    lineColor: 'rgba(201, 128, 152, 1)',
+    maskColor: 'rgba(226, 170, 186, 0.42)',
     cssVarLine: '--hl-pink-line',
     cssVarMask: '--hl-pink-mask',
   }),
   Object.freeze({
     key: 'green',
     name: '薄荷晨露绿',
-    lineColor: 'rgba(34, 197, 94, 1)',
-    maskColor: 'rgba(34, 197, 94, 0.30)',
+    lineColor: 'rgba(132, 166, 130, 1)',
+    maskColor: 'rgba(168, 196, 166, 0.40)',
     cssVarLine: '--hl-green-line',
     cssVarMask: '--hl-green-mask',
   }),
   Object.freeze({
     key: 'purple',
     name: '香芋淡紫',
-    lineColor: 'rgba(168, 85, 247, 1)',
-    maskColor: 'rgba(168, 85, 247, 0.30)',
+    lineColor: 'rgba(158, 140, 190, 1)',
+    maskColor: 'rgba(186, 170, 214, 0.42)',
     cssVarLine: '--hl-purple-line',
     cssVarMask: '--hl-purple-mask',
   }),

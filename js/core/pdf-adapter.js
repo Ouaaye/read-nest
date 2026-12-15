@@ -39,7 +39,7 @@ import { bindReaderBodyEvents } from './foliate-adapter.js';
 const PDF_HIGHLIGHT_TOKEN_BY_COLOR = new Map(
     Object.entries(MORANDI_COLORS).map(([name, token]) => [
         token.bg.toLowerCase(),
-        `var(--hl-${name}-swatch)`,
+        name,
     ]),
 );
 
@@ -701,19 +701,21 @@ export class PdfAdapter {
                 el.classList.add('hl-has-note');
             }
             const rawHighlightColor = note.color || MORANDI_COLORS.yellow.bg;
-            const highlightColor = PDF_HIGHLIGHT_TOKEN_BY_COLOR.get(
+            const highlightToken = PDF_HIGHLIGHT_TOKEN_BY_COLOR.get(
                 String(rawHighlightColor).toLowerCase(),
-            ) || rawHighlightColor;
+            );
+            const lineColor = highlightToken ? `var(--hl-${highlightToken}-line)` : rawHighlightColor;
+            const maskColor = highlightToken ? `var(--hl-${highlightToken}-mask)` : rawHighlightColor;
             const styleType = note.styleType || 'marker';
             el.dataset.styleType = styleType;
             // 线型热替换：marker 铺底色，underline / wavy 只压底部线，避免整块色带盖住正文。
             const styleCss = styleType === 'marker'
-                ? `background:color-mix(in srgb, ${highlightColor} 30%, transparent);mix-blend-mode:multiply;border-radius:2px;`
-                : `background:transparent;border-bottom:2px ${styleType === 'wavy' ? 'dashed' : 'solid'} ${highlightColor};` +
+                ? `background:${maskColor};mix-blend-mode:multiply;border-radius:3px;`
+                : `background:transparent;border-bottom:2px ${styleType === 'wavy' ? 'dashed' : 'solid'} ${lineColor};` +
                     'box-sizing:border-box;';
             el.style.cssText = `position:absolute;left:${note.xPercent}%;top:${note.yPercent}%;` +
                 `width:${note.widthPercent}%;height:${note.heightPercent}%;${styleCss}`;
-            el.style.setProperty('--pdf-hl-color', highlightColor);
+            el.style.setProperty('--pdf-hl-color', lineColor);
             // 添加点击事件处理，传递位置信息
             el.addEventListener('click', (e) => {
                 e.stopPropagation();

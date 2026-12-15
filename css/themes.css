@@ -7,7 +7,7 @@
  *      并派生 Rim 微光描边、封面展台阴影与亚克力封套等语义 Token；
  *   2. 阅读器端（[data-reader-theme]）提供 4 套降沉微暖纸质主题，变量统一使用 --reader-* 前缀；
  *   3. 两套前缀互不引用，用户在书架切换深浅色不会影响阅读器纸色，反之亦然；
- *   4. 划线高亮色挂在 :root，与主题无关，在所有纸色下均可复用。
+ *   4. 划线高亮色以 :root 纸感值为默认，炭黑主题经 [data-reader-theme="charcoal"] 覆盖为夜间透光值。
  *
  * 关联模块：js/config/themes.js（与本文件的色值保持一一对应的 JS 镜像）。
  *
@@ -217,11 +217,11 @@
 }
 
 /* ==========================================================================
-   三、划线高亮 Token（高饱和明亮色矩阵，主题无关）
+   三、划线高亮 Token（莫兰迪五色：纸感默认 + 炭黑覆盖）
    --------------------------------------------------------------------------
-   line = 下划线 / 波浪线描边色：100% 不透明高饱和明亮色，笔画锐利可辨；
-   mask = 马克笔整段背景色：色相纯度提升，但 Alpha 严格锁定 0.28 ~ 0.32
-   安全区间（本表统一取 0.30），正文轮廓始终清晰，绝不遮字失明。
+   line = 重点下划线 / 实色描边：纸感 1.0 不透明，炭黑同色相 0.9 alpha 柔化；
+   mask = 马克笔色带底：纸感 alpha 0.40 ~ 0.42，炭黑 alpha 0.26 ~ 0.28 透光不发光；
+   swatch / swatch-border / muted 供工具栏色块、笔记面板与卡片边线消费。
    ========================================================================== */
 :root {
   /* 抽屉遮罩：移动端目录/笔记抽屉蒙层统一语义色，禁止在模板内硬编码 RGBA */
@@ -239,40 +239,95 @@
   --shelf-chart-4: #8b5cf6;
   --shelf-chart-5: #ec4899;
 
-  /* 琥珀明黄 */
-  --hl-yellow-line: rgba(255, 179, 0, 1);
-  --hl-yellow-mask: rgba(255, 193, 7, 0.30);
-  --hl-yellow-swatch: #FFC107;
-  --hl-yellow-swatch-border: #F5A700;
-  --hl-yellow-muted: #E3CB8F;
+  /* 杏糖 · 暖黄 */
+  --hl-yellow-line: rgba(214,158,46,1);
+  --hl-yellow-mask: rgba(240,198,116,0.40);
+  --hl-yellow-swatch: #E3B45C;
+  --hl-yellow-swatch-border: #C9973E;
+  --hl-yellow-muted: #DCC9A4;
 
-  /* 湛空亮蓝 */
-  --hl-blue-line: rgba(59, 130, 246, 1);
-  --hl-blue-mask: rgba(59, 130, 246, 0.30);
-  --hl-blue-swatch: #3B82F6;
-  --hl-blue-swatch-border: #2563EB;
-  --hl-blue-muted: #9DB4C8;
+  /* 灰湖 · 雾蓝 */
+  --hl-blue-line: rgba(122,152,196,1);
+  --hl-blue-mask: rgba(154,180,214,0.40);
+  --hl-blue-swatch: #9BB5D3;
+  --hl-blue-swatch-border: #7E9CC4;
+  --hl-blue-muted: #B9C6D8;
 
-  /* 樱粉亮红 */
-  --hl-pink-line: rgba(236, 72, 153, 1);
-  --hl-pink-mask: rgba(236, 72, 153, 0.30);
-  --hl-pink-swatch: #EC4899;
-  --hl-pink-swatch-border: #DB2777;
-  --hl-pink-muted: #D9A7A7;
+  /* 藕粉 · 柔粉 */
+  --hl-pink-line: rgba(201,128,152,1);
+  --hl-pink-mask: rgba(226,170,186,0.42);
+  --hl-pink-swatch: #DFA6B6;
+  --hl-pink-swatch-border: #C48BA0;
+  --hl-pink-muted: #DDBCC4;
 
-  /* 翡翠亮绿 */
-  --hl-green-line: rgba(34, 197, 94, 1);
-  --hl-green-mask: rgba(34, 197, 94, 0.30);
-  --hl-green-swatch: #22C55E;
-  --hl-green-swatch-border: #16A34A;
-  --hl-green-muted: #A8BFA0;
+  /* 苔灰 · 灰绿 */
+  --hl-green-line: rgba(132,166,130,1);
+  --hl-green-mask: rgba(168,196,166,0.40);
+  --hl-green-swatch: #A6C2A4;
+  --hl-green-swatch-border: #8AA888;
+  --hl-green-muted: #C0CDBB;
 
-  /* 罗兰亮紫 */
-  --hl-purple-line: rgba(168, 85, 247, 1);
-  --hl-purple-mask: rgba(168, 85, 247, 0.30);
-  --hl-purple-swatch: #A855F7;
-  --hl-purple-swatch-border: #9333EA;
-  --hl-purple-muted: #B7A6C9;
+  /* 灰藤 · 雾紫 */
+  --hl-purple-line: rgba(158,140,190,1);
+  --hl-purple-mask: rgba(186,170,214,0.42);
+  --hl-purple-swatch: #BAAADE;
+  --hl-purple-swatch-border: #9E8EC0;
+  --hl-purple-muted: #C8C0D6;
+}
+
+/* 炭黑夜读态：mask 降到 0.26 ~ 0.28 透光不发光，色相提亮去粉气；
+   line 沿用纸感同色相 RGB 仅降为 0.9 alpha，swatch / muted 同步提亮一档。 */
+[data-reader-theme="charcoal"] {
+  /* 杏糖 · 暖黄 */
+  --hl-yellow-line: rgba(214,158,46,0.9);
+  --hl-yellow-mask: rgba(236,200,124,0.28);
+  --hl-yellow-swatch: #EDC77C;
+  --hl-yellow-swatch-border: #D8AE63;
+  --hl-yellow-muted: #EAD9B9;
+
+  /* 灰湖 · 雾蓝 */
+  --hl-blue-line: rgba(122,152,196,0.9);
+  --hl-blue-mask: rgba(156,190,232,0.26);
+  --hl-blue-swatch: #B1CAE6;
+  --hl-blue-swatch-border: #92B0D9;
+  --hl-blue-muted: #CCD9EA;
+
+  /* 藕粉 · 柔粉 */
+  --hl-pink-line: rgba(201,128,152,0.9);
+  --hl-pink-mask: rgba(238,174,194,0.26);
+  --hl-pink-swatch: #EFBECB;
+  --hl-pink-swatch-border: #D5A2B7;
+  --hl-pink-muted: #F0D3DB;
+
+  /* 苔灰 · 灰绿 */
+  --hl-green-line: rgba(132,166,130,0.9);
+  --hl-green-mask: rgba(172,206,170,0.26);
+  --hl-green-swatch: #B8D4B6;
+  --hl-green-swatch-border: #9DBD9A;
+  --hl-green-muted: #D5E1D0;
+
+  /* 灰藤 · 雾紫 */
+  --hl-purple-line: rgba(158,140,190,0.9);
+  --hl-purple-mask: rgba(194,176,232,0.28);
+  --hl-purple-swatch: #CFC2EE;
+  --hl-purple-swatch-border: #B5A4D8;
+  --hl-purple-muted: #DDD5EB;
+}
+
+/* R033 色带质感：APP_STYLE 的 mark 基础规则保持零 diff，
+   这里以更高特异性补齐跨行圆角收边（box-decoration-break: clone）与微内边距。 */
+body mark {
+  border-radius: 3px;
+  -webkit-box-decoration-break: clone;
+  box-decoration-break: clone;
+  padding: 0.06em 0.1em;
+}
+
+/* R033 重点下划线：统一 2px 线宽与 0.18em 基线偏移，颜色由各款 -line Token 提供。 */
+.pdf-highlight[data-style-type="underline"],
+.pdf-highlight[data-style-type="wavy"] {
+  text-decoration-thickness: 2px;
+  text-underline-offset: 0.18em;
 }
 
 /* ==========================================================================

@@ -641,7 +641,7 @@ export class FoliateAdapter {
                     path.setAttribute('d', d);
                     path.setAttribute('fill', 'none');
                     path.setAttribute('stroke', color);
-                    path.setAttribute('stroke-width', '1.8');
+                    path.setAttribute('stroke-width', '2');
                     group.appendChild(path);
                 }
 
