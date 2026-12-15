@@ -61,7 +61,7 @@ export const SETTINGS_MODAL_TEMPLATE = `
          style="background:var(--settings-bg-page);color:var(--settings-text-main);border-color:var(--settings-border)">
       <div class="flex justify-between items-center">
         <h2 class="text-lg font-semibold" style="color:var(--settings-text-title)">设置</h2>
-        <button class="px-2 py-1 rounded hover:opacity-70" @click="closeSettings">关闭 ✕</button>
+        <button class="px-2 py-1 rounded hover:opacity-70" @click="closeSettings">关闭</button>
       </div>
 
       <section class="rounded-xl border p-4 space-y-4"
@@ -80,7 +80,7 @@ export const SETTINGS_MODAL_TEMPLATE = `
             <select :value="state.settings.aiEditingProfileId" @change="editAIProfile($event.target.value)"
                     class="mt-1 w-full rounded-lg border px-3 py-2 text-sm outline-none cursor-pointer"
                     style="background:var(--settings-bg-input);color:var(--settings-text-main);border-color:var(--settings-border)">
-              <option value="">＋ 新模型配置</option>
+              <option value="">新模型配置</option>
               <option v-for="profile in state.aiProfiles" :key="profile.id" :value="profile.id">
                 {{ formatAIModelLabel(profile) }}{{ profile.id === state.defaultModelId ? '（默认）' : '' }}
               </option>
@@ -88,7 +88,7 @@ export const SETTINGS_MODAL_TEMPLATE = `
           </label>
           <button class="rounded-lg border px-3 py-2 text-xs hover:opacity-80"
                   style="border-color:var(--settings-border);color:var(--settings-text-main);background:var(--settings-hover-bg)"
-                  @click="newAIProfileDraft">＋ 新增</button>
+                  @click="newAIProfileDraft"><span class="shrink-0" v-html="icon('plus', { size: 14 })" aria-hidden="true"></span> 新增</button>
           <button class="rounded-lg border px-3 py-2 text-xs hover:opacity-80 disabled:opacity-40"
                   style="border-color:var(--hl-pink-line);color:var(--hl-pink-line)"
                   :disabled="!state.settings.aiEditingProfileId"
@@ -119,7 +119,7 @@ export const SETTINGS_MODAL_TEMPLATE = `
                     style="background:var(--settings-bg-input);color:var(--settings-text-main);border-color:var(--settings-border)">
               <option v-if="!state.settings.modelOptions.length" value="">暂无模型，请拉取或手动输入</option>
               <option v-for="model in state.settings.modelOptions" :key="model" :value="model">{{ model }}</option>
-              <option value="__custom__">✍️ 手动输入自定义模型...</option>
+              <option value="__custom__">手动输入自定义模型...</option>
             </select>
             <input v-if="state.settings.aiModelMode === 'custom'"
                    v-model="state.settings.aiProfileDraft.model" autocomplete="off"
@@ -144,7 +144,7 @@ export const SETTINGS_MODAL_TEMPLATE = `
             <button class="rounded-lg border px-3 py-2 text-xs hover:opacity-80 disabled:opacity-50"
                     style="border-color:var(--settings-border);color:var(--settings-text-main)"
                     :disabled="state.settings.modelsLoading" @click="fetchModels">
-              {{ state.settings.modelsLoading ? '拉取中…' : '🔄 拉取可用模型' }}
+              <span class="shrink-0" v-html="icon('refresh', { size: 14 })" aria-hidden="true"></span> {{ state.settings.modelsLoading ? '拉取中…' : '拉取可用模型' }}
             </button>
             <button class="rounded-lg border px-3 py-2 text-xs hover:opacity-80 disabled:opacity-50"
                     style="border-color:var(--settings-border);color:var(--settings-text-main)"
@@ -170,7 +170,7 @@ export const SETTINGS_MODAL_TEMPLATE = `
                style="background:var(--settings-bg-elevated);border-color:var(--settings-border)">
         <div class="flex items-start justify-between gap-3">
           <div class="min-w-0">
-            <h3 class="font-semibold" style="color:var(--settings-text-title)">📂 本地工作区 (WeRead Vault)</h3>
+            <h3 class="font-semibold" style="color:var(--settings-text-title)"><span class="shrink-0" v-html="icon('folder')" aria-hidden="true"></span> 本地工作区 (WeRead Vault)</h3>
             <p class="text-xs mt-1 leading-relaxed" style="color:var(--settings-text-sub)">
               将书架索引、单书笔记、配置与原书镜像写入浏览器授权的本地目录；已有原书镜像不覆写，缺原书时需重新导入。
             </p>
@@ -195,28 +195,28 @@ export const SETTINGS_MODAL_TEMPLATE = `
                   style="border-color:var(--settings-border);color:var(--settings-text-main)"
                   :disabled="!!state.settings.vaultBusy || !state.settings.vaultSupported"
                   @click="bindWorkspaceDirectory">
-            {{ state.settings.vaultBusy === 'bind' ? '等待授权…' : '📂 绑定本地目录' }}
+            <span class="shrink-0" v-html="icon('folder', { size: 14 })" aria-hidden="true"></span> {{ state.settings.vaultBusy === 'bind' ? '等待授权…' : '绑定本地目录' }}
           </button>
           <button type="button" data-testid="vault-backup"
                   class="rounded-lg border px-3 py-2 text-xs hover:opacity-80 disabled:opacity-50"
                   style="border-color:var(--settings-border);color:var(--settings-text-main)"
                   :disabled="!!state.settings.vaultBusy || !state.settings.vaultBound"
                   @click="backupWorkspaceNow">
-            {{ state.settings.vaultBusy === 'backup' ? '落盘中…' : '🔄 备份元数据与原书' }}
+            <span class="shrink-0" v-html="icon('refresh', { size: 14 })" aria-hidden="true"></span> {{ state.settings.vaultBusy === 'backup' ? '落盘中…' : '备份元数据与原书' }}
           </button>
           <button type="button" data-testid="vault-restore"
                   class="rounded-lg border px-3 py-2 text-xs hover:opacity-80 disabled:opacity-50"
                   style="border-color:var(--settings-border);color:var(--settings-text-main)"
                   :disabled="!!state.settings.vaultBusy || !state.settings.vaultBound"
                   @click="restoreWorkspaceData">
-            {{ state.settings.vaultBusy === 'restore' ? '恢复中…' : '📥 从本地工作区恢复数据' }}
+            <span class="shrink-0" v-html="icon('download', { size: 14 })" aria-hidden="true"></span> {{ state.settings.vaultBusy === 'restore' ? '恢复中…' : '从本地工作区恢复数据' }}
           </button>
           <button type="button" data-testid="vault-unbind"
                   class="rounded-lg border px-3 py-2 text-xs hover:opacity-80 disabled:opacity-50"
                   style="border-color:var(--settings-border);color:var(--settings-text-sub)"
                   :disabled="!!state.settings.vaultBusy || !state.settings.vaultBound"
                   @click="unbindWorkspaceDirectory">
-            {{ state.settings.vaultBusy === 'unbind' ? '解绑中…' : '🚫 解除绑定' }}
+            <span class="shrink-0" v-html="icon('unlink', { size: 14 })" aria-hidden="true"></span> {{ state.settings.vaultBusy === 'unbind' ? '解绑中…' : '解除绑定' }}
           </button>
         </div>
       </section>
@@ -225,7 +225,7 @@ ${LAUNCHER_SETTINGS_SECTION}
                style="background:var(--settings-bg-elevated);border-color:var(--settings-border)">
         <div class="flex items-center justify-between gap-3">
           <div class="min-w-0">
-            <h3 class="font-semibold" style="color:var(--settings-text-title)">📖 查词与翻译</h3>
+            <h3 class="font-semibold" style="color:var(--settings-text-title)"><span class="shrink-0" v-html="icon('bookOpen')" aria-hidden="true"></span> 查词与翻译</h3>
             <p class="text-xs mt-1 truncate" style="color:var(--settings-text-sub)"
                title="支持免费词典、伴读模型跟随与自定义独立 API；配置已收敛至阅读器侧边栏统一管理">
               支持免费词典、伴读模型跟随与自定义独立 API；配置已收敛至阅读器侧边栏统一管理
@@ -235,7 +235,7 @@ ${LAUNCHER_SETTINGS_SECTION}
                   class="shrink-0 rounded-full border px-3.5 py-2 text-xs font-medium hover:opacity-80"
                   style="background:var(--settings-hover-bg);border-color:var(--settings-border);color:var(--settings-text-title)"
                   @click="openDictSettingsFromModal">
-            ⚙️ 前往词典抽屉配置 ↗
+            <span class="shrink-0" v-html="icon('settings', { size: 14 })" aria-hidden="true"></span> 前往词典抽屉配置
           </button>
         </div>
       </section>
@@ -269,7 +269,7 @@ ${LAUNCHER_SETTINGS_SECTION}
                style="background:var(--settings-bg-elevated);border-color:var(--settings-border)">
         <div class="flex flex-wrap items-start justify-between gap-2">
           <div>
-            <h3 class="font-semibold" style="color:var(--settings-text-title)">☁️ 多云同步</h3>
+            <h3 class="font-semibold" style="color:var(--settings-text-title)"><span class="shrink-0" v-html="icon('cloud')" aria-hidden="true"></span> 多云同步</h3>
             <p class="text-xs mt-1 leading-relaxed" style="color:var(--settings-text-sub)">
               WebDAV / R2 走浏览器直连并只写端到端密文信封；Gist v1 明文快照保持兼容，不自动迁移。
             </p>
@@ -369,7 +369,7 @@ ${LAUNCHER_SETTINGS_SECTION}
       <section class="rounded-xl border p-4 space-y-3" data-testid="diagnostic-export-card"
                style="background:var(--settings-bg-elevated);border-color:var(--settings-border)">
         <div>
-          <h3 class="font-semibold" style="color:var(--settings-text-title)">🧪 诊断报告</h3>
+          <h3 class="font-semibold" style="color:var(--settings-text-title)"><span class="shrink-0" v-html="icon('flaskConical')" aria-hidden="true"></span> 诊断报告</h3>
           <p class="text-xs mt-1 leading-relaxed" style="color:var(--settings-text-sub)">
             安全诊断仅包含定位结构与计数，不包含错误详情、诊断消息或本机路径。
           </p>
@@ -421,7 +421,7 @@ export const DICT_SETTINGS_PANEL_TEMPLATE = `
                    class="rounded-xl border p-3 space-y-3"
                    style="background:color-mix(in srgb, var(--reader-bg-elevated) 88%, transparent);border-color:var(--reader-border-line)">
             <div>
-              <h3 class="text-sm font-semibold" style="color:var(--reader-text-title)">📖 查词与翻译设置</h3>
+              <h3 class="text-sm font-semibold" style="color:var(--reader-text-title)"><span class="shrink-0" v-html="icon('bookOpen')" aria-hidden="true"></span> 查词与翻译设置</h3>
               <p class="text-[11px] mt-1 leading-relaxed" style="color:var(--reader-text-sub)">免费通道免 Key；可跟随伴读模型，或为查词单独配置轻量 API。</p>
             </div>
 
@@ -438,7 +438,7 @@ export const DICT_SETTINGS_PANEL_TEMPLATE = `
                      }">
                 <input v-model="state.dictConfig.engineType" class="sr-only" type="radio" value="free"
                        @change="persistDictConfig">
-                <span class="font-medium">🌐 开源免费通道</span>
+                <span class="font-medium"><span class="shrink-0" v-html="icon('globe', { size: 12 })" aria-hidden="true"></span> 开源免费通道</span>
                 <span class="block mt-0.5" style="color:var(--reader-text-sub)">公开词典与翻译接口</span>
               </label>
               <label class="rounded-lg border px-3 py-2 text-xs cursor-pointer transition"
@@ -453,7 +453,7 @@ export const DICT_SETTINGS_PANEL_TEMPLATE = `
                      }">
                 <input v-model="state.dictConfig.engineType" class="sr-only" type="radio" value="follow"
                        @change="persistDictConfig">
-                <span class="font-medium">🤖 跟随伴读模型</span>
+                <span class="font-medium"><span class="shrink-0" v-html="icon('bot', { size: 12 })" aria-hidden="true"></span> 跟随伴读模型</span>
                 <span class="block mt-0.5" style="color:var(--reader-text-sub)">复用当前激活模型与 API Key</span>
               </label>
               <label class="rounded-lg border px-3 py-2 text-xs cursor-pointer transition"
@@ -468,7 +468,7 @@ export const DICT_SETTINGS_PANEL_TEMPLATE = `
                      }">
                 <input v-model="state.dictConfig.engineType" class="sr-only" type="radio" value="custom"
                        @change="persistDictConfig">
-                <span class="font-medium">⚡ 自定义独立 API</span>
+                <span class="font-medium"><span class="shrink-0" v-html="icon('zap', { size: 12 })" aria-hidden="true"></span> 自定义独立 API</span>
                 <span class="block mt-0.5" style="color:var(--reader-text-sub)">专属 Base URL、Key 与轻量模型</span>
               </label>
             </div>
@@ -494,7 +494,7 @@ export const DICT_SETTINGS_PANEL_TEMPLATE = `
                   <input class="sr-only" type="radio" name="dict-custom-provider" value="deepl"
                          :checked="state.dictConfig.provider === 'deepl'"
                          @change="onDictProviderChange('deepl')">
-                  <span class="font-medium">🌐 DeepL 官方 API</span>
+                  <span class="font-medium"><span class="shrink-0" v-html="icon('globe', { size: 12 })" aria-hidden="true"></span> DeepL 官方 API</span>
                 </label>
                 <label class="rounded-lg border px-2.5 py-2 text-xs cursor-pointer transition text-center"
                        :style="{
@@ -509,7 +509,7 @@ export const DICT_SETTINGS_PANEL_TEMPLATE = `
                   <input class="sr-only" type="radio" name="dict-custom-provider" value="openai"
                          :checked="state.dictConfig.provider === 'openai'"
                          @change="onDictProviderChange('openai')">
-                  <span class="font-medium">🤖 OpenAI 兼容 LLM</span>
+                  <span class="font-medium"><span class="shrink-0" v-html="icon('bot', { size: 12 })" aria-hidden="true"></span> OpenAI 兼容 LLM</span>
                 </label>
               </div>
 
@@ -592,7 +592,7 @@ export const DICT_SETTINGS_PANEL_TEMPLATE = `
                     <input class="sr-only" type="radio" name="dict-fallback-target" value="follow"
                            :checked="state.dictConfig.fallbackTarget === 'follow'"
                            @change="onDictFallbackTargetChange('follow')">
-                    🤖 回退伴读
+                    <span class="shrink-0" v-html="icon('bot', { size: 12 })" aria-hidden="true"></span> 回退伴读
                   </label>
                   <label class="rounded-full border px-1.5 py-1.5 text-[11px] text-center cursor-pointer transition"
                          :style="{
@@ -607,7 +607,7 @@ export const DICT_SETTINGS_PANEL_TEMPLATE = `
                     <input class="sr-only" type="radio" name="dict-fallback-target" value="free"
                            :checked="state.dictConfig.fallbackTarget === 'free'"
                            @change="onDictFallbackTargetChange('free')">
-                    🌐 回退免费
+                    <span class="shrink-0" v-html="icon('globe', { size: 12 })" aria-hidden="true"></span> 回退免费
                   </label>
                   <label class="rounded-full border px-1.5 py-1.5 text-[11px] text-center cursor-pointer transition"
                          :style="{
@@ -622,7 +622,7 @@ export const DICT_SETTINGS_PANEL_TEMPLATE = `
                     <input class="sr-only" type="radio" name="dict-fallback-target" value="none"
                            :checked="state.dictConfig.fallbackTarget === 'none'"
                            @change="onDictFallbackTargetChange('none')">
-                    ✕ 不回退
+                    <span class="shrink-0" v-html="icon('x', { size: 12 })" aria-hidden="true"></span> 不回退
                   </label>
                 </div>
                 <p class="text-[11px] leading-relaxed" style="color:var(--reader-text-sub)">
@@ -648,7 +648,7 @@ export const DICT_SETTINGS_PANEL_TEMPLATE = `
                  style="background:color-mix(in srgb, var(--reader-bg-page) 70%, transparent);border-color:var(--reader-border-line)">
               <div class="flex flex-wrap items-start justify-between gap-2">
                 <div>
-                  <div class="text-[11px] font-medium" style="color:var(--reader-text-main)">🌍 目标语种表</div>
+                  <div class="text-[11px] font-medium" style="color:var(--reader-text-main)"><span class="shrink-0" v-html="icon('globe', { size: 12 })" aria-hidden="true"></span> 目标语种表</div>
                   <div class="text-[11px] mt-0.5 leading-relaxed" style="color:var(--reader-text-sub)">
                     内置语种不可删除；自定义语种写入绑定金库的 config/dict-languages.json。
                   </div>
@@ -656,7 +656,7 @@ export const DICT_SETTINGS_PANEL_TEMPLATE = `
                 <button type="button" data-testid="dict-language-reload"
                         class="rounded-full border px-2 py-1 text-[11px] hover:opacity-80"
                         style="border-color:var(--reader-border-line);color:var(--reader-text-main);background:var(--reader-bg-elevated)"
-                        @click="reloadDictLanguages()">🔄 从金库重载</button>
+                        @click="reloadDictLanguages()"><span class="shrink-0" v-html="icon('refresh', { size: 12 })" aria-hidden="true"></span> 从金库重载</button>
               </div>
 
               <div class="flex flex-wrap gap-1.5" aria-label="当前目标语种">
@@ -670,7 +670,7 @@ export const DICT_SETTINGS_PANEL_TEMPLATE = `
                           class="rounded-full px-1 leading-4 hover:opacity-70"
                           :aria-label="'删除语种 ' + lang.label"
                           style="color:var(--reader-text-sub)"
-                          @click="removeDictLanguage(lang.code)">✕</button>
+                          @click="removeDictLanguage(lang.code)"><span class="shrink-0" v-html="icon('x', { size: 12 })" aria-hidden="true"></span></button>
                 </span>
               </div>
 
@@ -697,7 +697,7 @@ export const DICT_SETTINGS_PANEL_TEMPLATE = `
                 <button type="button" data-testid="dict-language-add"
                         class="rounded-lg border px-2.5 py-1.5 text-[11px] hover:opacity-80"
                         style="border-color:var(--reader-text-title);color:var(--reader-text-title);background:var(--reader-bg-elevated)"
-                        @click="addDictLanguage">＋ 添加语种</button>
+                        @click="addDictLanguage"><span class="shrink-0" v-html="icon('plus', { size: 12 })" aria-hidden="true"></span> 添加语种</button>
               </div>
             </div>
           </section>
@@ -722,14 +722,14 @@ export const AI_SKILLS_MODAL_TEMPLATE = `
             <p class="text-xs mt-1" style="color:var(--reader-text-sub)">内置技能与自定义技能都可以改写 Prompt；修改会保存在本机。</p>
           </div>
           <button type="button" class="px-2 py-1 rounded hover:opacity-70" aria-label="关闭技能管理"
-                  @click="state.skillManagerOpen = false">✕</button>
+                  @click="state.skillManagerOpen = false"><span class="shrink-0" v-html="icon('x', { size: 14 })" aria-hidden="true"></span></button>
         </header>
         <div class="grid md:grid-cols-[15rem_minmax(0,1fr)] flex-1 min-h-0">
           <aside class="border-b md:border-b-0 md:border-r p-3 overflow-y-auto"
                  style="border-color:var(--reader-border-line);background:var(--reader-bg-elevated)">
             <button type="button" class="w-full rounded-lg border px-3 py-2 text-xs text-left hover:opacity-80"
                     style="border-color:var(--reader-text-title);color:var(--reader-text-main);background:color-mix(in srgb, var(--reader-text-title) 14%, var(--reader-bg-elevated))"
-                    @click="startNewSkill">＋ 添加技能</button>
+                    @click="startNewSkill"><span class="shrink-0" v-html="icon('plus', { size: 14 })" aria-hidden="true"></span> 添加技能</button>
             <div class="mt-3 space-y-1.5">
               <div v-for="skill in state.aiSkills" :key="skill.id"
                    class="flex items-center gap-1 rounded-lg border transition-colors"
@@ -740,7 +740,7 @@ export const AI_SKILLS_MODAL_TEMPLATE = `
                         :title="skill.name" @click="editSkill(skill)">{{ skill.name }}</button>
                 <button type="button" class="shrink-0 mr-1 px-1.5 py-1 rounded text-[11px] text-red-400 hover:bg-red-500/10"
                         :aria-label="'删除技能 ' + skill.name" title="删除技能"
-                        @click.stop="deleteSkill(skill.id)">✕</button>
+                        @click.stop="deleteSkill(skill.id)"><span class="shrink-0" v-html="icon('x', { size: 12 })" aria-hidden="true"></span></button>
               </div>
               <p v-if="!state.aiSkills.length" class="px-1 py-3 text-xs leading-relaxed" style="color:var(--reader-text-sub)">
                 暂无技能。添加后可在这里继续编辑。

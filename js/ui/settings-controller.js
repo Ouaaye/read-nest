@@ -811,17 +811,17 @@ export function normalizeAIEndpoint(baseUrl, endpoint = 'models') {
 
 export const CLOUD_FONTS = Object.freeze({
   'lxgw-wenkai': {
-    label: '☁️ 霞鹜文楷 (在线下载)',
+    label: '霞鹜文楷 (在线下载)',
     stack: '"LXGW WenKai", "STKaiti", serif',
     cssUrl: 'https://cdn.jsdelivr.net/npm/lxgw-wenkai-webfont@1.7.0/style.css',
   },
   'noto-serif-sc': {
-    label: '☁️ 思源宋体 (在线下载)',
+    label: '思源宋体 (在线下载)',
     stack: '"Noto Serif SC", "Songti SC", serif',
     cssUrl: 'https://fonts.googleapis.com/css2?family=Noto+Serif+SC:wght@400;600;700&display=swap',
   },
   zkkh: {
-    label: '☁️ 站酷快乐体 (在线下载)',
+    label: '站酷快乐体 (在线下载)',
     stack: '"ZCOOL KuaiLe", cursive, sans-serif',
     cssUrl: 'https://fonts.googleapis.com/css2?family=ZCOOL+KuaiLe&display=swap',
   },
@@ -898,7 +898,7 @@ export function createCustomFontController(options) {
     if (!customFonts.some(font => font.id === id)) {
       customFonts.push({
         id,
-        label: `📁 ${fontName}`,
+        label: fontName,
         stack: `"${fontName}", serif`,
         cssText,
       });
