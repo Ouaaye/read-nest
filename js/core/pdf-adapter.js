@@ -81,37 +81,18 @@ const TEXT_LAYER_CSS = `
 /* 高亮划线可点击，悬停时显示手型和轻微明暗变化 */
 .pdf-highlight{pointer-events:auto;cursor:pointer;transition:opacity 0.15s}
 .pdf-highlight:hover{opacity:0.8}
-/* 带有想法的划线在右上角悬浮 💡 微型药丸徽标；纸色衬底随阅读器主题，不遮挡点击 */
+/* 想法侧标（R039 T1）：带想法划线的色带尾字符右上脚注圆点；零占位、随正文 currentColor、无新色值 */
 .pdf-highlight.hl-has-note::after {
-  content: '💡';
+  content: '';
   position: absolute;
-  right: -6px;
-  top: -8px;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  vertical-align: super;
-  line-height: 0;
-  width: 13px;
-  height: 11px;
-  padding: 0 1px;
-  box-sizing: border-box;
-  font-size: 7px;
-  border-radius: 9999px;
-  background: color-mix(in srgb, var(--pdf-hl-color, var(--hl-yellow-swatch)) 26%, var(--reader-bg-page));
-  border: 1px solid color-mix(in srgb, var(--pdf-hl-color, var(--hl-yellow-swatch)) 72%, var(--reader-text-main));
-  box-shadow:
-    0 0 5px color-mix(in srgb, var(--pdf-hl-color, var(--hl-yellow-swatch)) 40%, transparent),
-    0 1px 3px color-mix(in srgb, var(--reader-text-main) 18%, transparent);
+  right: -0.42em;
+  top: -0.15em;
+  width: 0.42em;
+  height: 0.42em;
+  border-radius: 50%;
+  background: currentColor;
+  opacity: 0.55;
   pointer-events: none;
-  z-index: 10;
-  transition: transform .16s ease, box-shadow .16s ease;
-}
-.pdf-highlight.hl-has-note:hover::after {
-  transform: scale(1.14);
-  box-shadow:
-    0 0 7px color-mix(in srgb, var(--pdf-hl-color, var(--hl-yellow-swatch)) 52%, transparent),
-    0 2px 5px color-mix(in srgb, var(--reader-text-main) 24%, transparent);
 }
 /* 锁定 PDF TextLayer 选区：选区背景保留，选区文字强制保持完全透明 */
   .textLayer ::selection,
@@ -217,6 +198,8 @@ export class PdfAdapter {
         this.pdfjsLib = null;
         this.pdfDoc = null;
         this.highlights = new Map(); // pageNumber -> note[]
+        /** @type {Set<Object>} 同一点笔记多行片段中仅尾段挂想法侧标 */
+        this._highlightTailNotes = new Set();
         this._listeners = new Map();
         this._pages = new Map();     // pageNumber -> { wrapper, canvas, textLayer, annotationLayer, renderTask, token, rendered }
         this._root = null;
@@ -401,11 +384,14 @@ export class PdfAdapter {
      */
     renderHighlights(notes = []) {
         this.highlights.clear();
+        const tailByNoteId = new Map();
         for (const note of notes) {
             if (!note || !Number.isInteger(note.pageNumber)) continue;
             if (!this.highlights.has(note.pageNumber)) this.highlights.set(note.pageNumber, []);
             this.highlights.get(note.pageNumber).push(note);
+            if (note.id != null && String(note.id) !== '') tailByNoteId.set(String(note.id), note);
         }
+        this._highlightTailNotes = new Set(tailByNoteId.values());
         for (const n of this._pages.keys()) this._paintHighlights(n);
     }
 
@@ -452,6 +438,7 @@ export class PdfAdapter {
         try { this.pdfDoc?.destroy(); } catch { /* 忽略 */ }
         this._pages.clear();
         this.highlights.clear();
+        this._highlightTailNotes.clear();
         this._listeners.clear();
         this.pdfDoc = null;
         this._root = null;
@@ -696,8 +683,9 @@ export class PdfAdapter {
             const el = document.createElement('div');
             el.className = 'pdf-highlight';
             if (note.id) el.dataset.noteid = String(note.id);
-            // 兼容上层直接传 comment 或预计算的 hasComment 标记。
-            if (note.hasComment === true || String(note.comment ?? '').trim()) {
+            // 兼容上层直接传 comment 或预计算的 hasComment 标记；多行片段仅尾段挂想法侧标。
+            const isTailRect = note.id == null || String(note.id) === '' || this._highlightTailNotes.has(note);
+            if (isTailRect && (note.hasComment === true || String(note.comment ?? '').trim())) {
                 el.classList.add('hl-has-note');
             }
             const rawHighlightColor = note.color || MORANDI_COLORS.yellow.bg;

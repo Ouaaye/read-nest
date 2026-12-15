@@ -594,13 +594,13 @@ export class FoliateAdapter {
         // 高亮绘制：Foliate 在每个章节 overlayer 创建后回调 draw-annotation
         view.addEventListener('draw-annotation', (event) => {
             const { draw, annotation } = event.detail;
-            const pageBg = (READER_THEMES[this._themeConfig?.themeId]
-                || READER_THEMES[DEFAULT_THEME.themeId]).pageBg;
 
             draw((rects) => {
                 const doc = this.container.ownerDocument;
                 const ns = 'http://www.w3.org/2000/svg';
+                const hasComment = Boolean(annotation.hasComment);
                 const group = doc.createElementNS(ns, 'g');
+                if (hasComment) group.setAttribute('class', 'wr-hl-has-note');
                 const color = annotation.color || '#E3CB8F';
                 const style = annotation.styleType || 'marker';
 
@@ -645,48 +645,26 @@ export class FoliateAdapter {
                     group.appendChild(path);
                 }
 
-                if (annotation.hasComment) {
+                if (hasComment) {
                     const last = paintRects.at(-1);
                     if (last) {
-                        const badge = doc.createElementNS(ns, 'g');
-                        badge.setAttribute('pointer-events', 'none');
-                        badge.setAttribute('aria-hidden', 'true');
-                        badge.setAttribute('transform', `translate(${last.x + last.width + 2} ${Math.max(0, last.y - 5)})`);
-
-                        const glow = doc.createElementNS(ns, 'circle');
-                        glow.setAttribute('cx', '3.4');
-                        glow.setAttribute('cy', '3.5');
-                        glow.setAttribute('r', '3.6');
-                        glow.setAttribute('fill', color);
-                        glow.setAttribute('fill-opacity', '0.2');
-
-                        const capsule = doc.createElementNS(ns, 'rect');
-                        capsule.setAttribute('width', '11');
-                        capsule.setAttribute('height', '7');
-                        capsule.setAttribute('rx', '3.5');
-                        capsule.setAttribute('fill', pageBg);
-                        capsule.setAttribute('fill-opacity', '0.9');
-                        capsule.setAttribute('stroke', color);
-                        capsule.setAttribute('stroke-opacity', '0.72');
-                        capsule.setAttribute('stroke-width', '0.6');
-
-                        const core = doc.createElementNS(ns, 'circle');
-                        core.setAttribute('cx', '3.4');
-                        core.setAttribute('cy', '3.5');
-                        core.setAttribute('r', '1.35');
-                        core.setAttribute('fill', color);
-                        core.setAttribute('fill-opacity', '0.92');
-
-                        const glint = doc.createElementNS(ns, 'path');
-                        glint.setAttribute('d', 'M1.4 2.7 2 2.1 M7.2 3.5 H9.2 M7.7 2.2 8.3 1.2 M8.8 4.7 9.5 5.2');
-                        glint.setAttribute('fill', 'none');
-                        glint.setAttribute('stroke', color);
-                        glint.setAttribute('stroke-opacity', '0.82');
-                        glint.setAttribute('stroke-width', '0.65');
-                        glint.setAttribute('stroke-linecap', 'round');
-
-                        badge.append(glow, capsule, core, glint);
-                        group.appendChild(badge);
+                        // 想法侧标（R039 T1）：SVG overlayer 无 HTML 伪元素挂点，以同规格圆点等价实现；
+                        // 0.42em 直径按正文 em（_themeConfig.fontSize）折算，尾字符右上 0.15em 抬升。
+                        const fontSize = this._themeConfig?.fontSize > 0
+                            ? this._themeConfig.fontSize
+                            : DEFAULT_THEME.fontSize;
+                        const diameter = fontSize * 0.42;
+                        const radius = diameter / 2;
+                        const dot = doc.createElementNS(ns, 'circle');
+                        dot.setAttribute('class', 'wr-hl-note-dot');
+                        dot.setAttribute('cx', String(last.x + last.width + radius));
+                        dot.setAttribute('cy', String(Math.max(radius, last.y - fontSize * 0.15 + radius)));
+                        dot.setAttribute('r', String(radius));
+                        dot.setAttribute('fill', 'currentColor');
+                        dot.setAttribute('opacity', '0.55');
+                        dot.setAttribute('pointer-events', 'none');
+                        dot.setAttribute('aria-hidden', 'true');
+                        group.appendChild(dot);
                     }
                 }
                 return group;
