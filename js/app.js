@@ -57,7 +57,7 @@ import { ENGINE_TYPES } from './core/engine-router.js';
 import { parseBookFile } from './core/file-importer.js';
 import { createReaderLifecycleManager } from './core/reader-lifecycle-manager.js';
 import { BookshelfController } from './ui/bookshelf-controller.js';
-import { SHELF_VIEW_MODE_KEY } from './ui/bookshelf-actions.js';
+import { SHELF_VIEW_MODE_KEY } from './ui/bookshelf-actions.js'; import { icon } from './ui/icons.js';
 import {
   APP_TEMPLATE,
   APP_STYLE,
@@ -820,7 +820,7 @@ export async function bootstrap() {
       return {
         state, ...persistenceCoordinator, ...dictController, ...aiChatController, ...readerNotesController, headerProgress, ...readerLayout, ...readerActions, ...bookshelfActions, ...bookshelfMetrics, shelf, entries, stats, allTags, openFolder, sortedNotes,
         BOARDS,
-        formatMinutes, formatReadingDuration, formatNoteTimestamp, coverStyle, medalClass, chapterLabel, noteCount, isWish,
+        formatMinutes, formatReadingDuration, formatNoteTimestamp, coverStyle, medalClass, chapterLabel, noteCount, isWish, icon,
         readerShell, readerHost, leftPane, rightPane, leftHandle, rightHandle, heatmapHost, fileInput, backupFileInput, settingsModal, aiMessagesHost, aiInputHost,
         READER_THEMES, FONT_FAMILY_OPTIONS, REASONING_EFFORT_OPTIONS,
         renderSnippet,

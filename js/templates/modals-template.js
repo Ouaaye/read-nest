@@ -19,17 +19,17 @@ export const bookDetailTemplate = /* html */ `\
           <div class="min-w-0 flex-1 space-y-1.5 text-sm">
             <h2 class="text-lg font-semibold leading-snug">{{ detailBook.title }}</h2>
             <p style="color:var(--shelf-text-secondary)">{{ detailBook.author || '未知作者' }}</p>
-            <p>⏱️ 累计阅读时长：{{ formatMinutes(detailBook.readMinutes) }}</p>
-            <p>📖 当前章节：{{ chapterLabel(detailBook) }}</p>
-            <p>📈 阅读进度：{{ detailBook.progress || 0 }}%</p>
-            <p>📝 笔记：{{ noteCount(detailBook) }} 条</p>
+            <p><span class="shrink-0" v-html="icon('clock')" aria-hidden="true"></span> 累计阅读时长：{{ formatMinutes(detailBook.readMinutes) }}</p>
+            <p><span class="shrink-0" v-html="icon('bookOpen')" aria-hidden="true"></span> 当前章节：{{ chapterLabel(detailBook) }}</p>
+            <p><span class="shrink-0" v-html="icon('chartLine')" aria-hidden="true"></span> 阅读进度：{{ detailBook.progress || 0 }}%</p>
+            <p><span class="shrink-0" v-html="icon('penLine')" aria-hidden="true"></span> 笔记：{{ noteCount(detailBook) }} 条</p>
           </div>
         </div>
         <div class="mt-4 h-2 rounded" style="background:var(--shelf-border-color)">
           <div class="h-2 rounded bg-indigo-500" :style="{width: Math.min(100, detailBook.progress || 0) + '%'}"></div></div>
         <div class="mt-5 flex justify-end gap-2">
           <button class="px-4 py-1.5 rounded-lg border text-sm" style="border-color:var(--shelf-border-color)" @click="closeDetail">关闭</button>
-          <button class="px-4 py-1.5 rounded-lg bg-indigo-600 text-white text-sm" @click="continueReading(detailBook)">📖 进入阅读</button>
+          <button class="px-4 py-1.5 rounded-lg bg-indigo-600 text-white text-sm" @click="continueReading(detailBook)"><span class="shrink-0" v-html="icon('bookOpen')" aria-hidden="true"></span> 进入阅读</button>
         </div>
       </div>
     </div>`;
