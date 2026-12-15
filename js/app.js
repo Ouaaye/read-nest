@@ -500,7 +500,7 @@ export async function bootstrap() {
     flushReadingSessionTime: () => readerSessionController?.flushReadingSessionTime(),
     flushAIPersistence: () => aiChatController.flushPersistence(),
     flushHighlights: () => readerNotesController?.flushHighlights?.(),
-    syncOrchestrator: { scheduleSync: () => syncOrchestrator?.scheduleSync?.() },
+    syncOrchestrator: { scheduleSync: () => { if (state.syncState !== 'syncing' && state.syncState !== 'error') state.syncState = 'dirty'; syncOrchestrator?.scheduleSync?.(); } },
     readerActions: {
       openBook: (...args) => readerActions?.openBook?.(...args),
       closeReader: () => readerActions?.closeReader?.(),
@@ -707,7 +707,7 @@ export async function bootstrap() {
     if (!configured) return { tone: 'error', label: 'Git 未连接', title: '尚未配置 Gist Token / Gist ID，点击前往设置' };
     if (state.syncState === 'error') return { tone: 'error', label: 'Git 同步失败', title: '同步失败，点击检查云同步配置' };
     if (state.syncState === 'ok') return { tone: 'ready', label: 'Git 已同步', title: '最近一次同步已完成，点击再次同步' };
-    return { tone: 'ready', label: 'Git 待同步', title: '已配置 Gist，点击立即同步' };
+    return { tone: 'ready', label: state.syncState === 'dirty' ? '本地已存，未同步' : 'Git 待同步', title: state.syncState === 'dirty' ? '本地有未同步的变更，点击立即同步' : '已配置 Gist，点击立即同步' };
   });
 
   function handleSyncStatusClick() {

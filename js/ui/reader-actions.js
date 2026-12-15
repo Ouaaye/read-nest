@@ -564,7 +564,12 @@ export function createReaderActions(options = {}) {
 
       const book = state.currentBook;
       await flushDesktopProgress();
-      if (book) await Promise.resolve(saveBookNow(book)).catch(() => {});
+      if (book) {
+        await Promise.resolve(saveBookNow(book)).catch((error) => {
+          logger.warn?.('[reader-actions] 关书保存失败', error);
+          showToast(`保存失败：${error?.message || error}`, 4500);
+        });
+      }
       state.currentBook = null;
       state.toc = [];
       pdfTocIntervals = [];
@@ -587,75 +592,78 @@ export function createReaderActions(options = {}) {
 
   async function openBook(book, jump = {}) {
     if (state.loadingReader) return false;
-    if (!book?.file) {
-      const hydrated = await hydrateDesktopBook(book);
-      if (!hydrated) {
-        showToast('该书为同步占位，请导入同一文件以激活（指纹一致即可自动关联）');
-        return false;
-      }
-      book = hydrated;
-    }
-    await hydrateDesktopNotes(book);
-    onBeforeOpen(book);
-    if (state.view === 'reader') await closeReader();
-    setAdapter(null);
-
-    state.currentBook = book;
-    state.readSessionSeconds = 0;
-    state.readSessionFinished = false;
-    state.view = 'reader';
     state.loadingReader = true;
-    state.dict.result = null;
-    state.dictViewMode = config.dictDefinitionMode || state.dictViewMode;
-    await nextTick();
-
     try {
-      const note = jump.noteId ? resolveNote(book, jump.noteId) : null;
-      const result = await lifecycleManager.loadBook(getReaderHost(), book, {
-        note,
-        chapterIndex: Number.isInteger(jump.chapter) ? jump.chapter : undefined,
-      });
-      setAdapter(result.adapter, result.route);
-      if (usesDesktopVault() && book.recordId) {
-        try {
-          await reportVaultOpen(async () => {
-            const { confirmVaultOpen } = await loadVaultOpenFacade();
-            return confirmVaultOpen(book);
-          });
-        } catch (error) {
-          logger.warn?.('[reader-actions] 桌面确认打开失败', book.recordId, error);
+      if (!book?.file) {
+        const hydrated = await hydrateDesktopBook(book);
+        if (!hydrated) {
+          showToast('该书为同步占位，请导入同一文件以激活（指纹一致即可自动关联）');
+          return false;
         }
+        book = hydrated;
       }
-      state.toc = resolveOpenToc(book, result.meta?.toc, flattenToc, {
-        allowFallback: Boolean(globalThis.readnestDesktop),
-      });      rebuildTocFollowIndex(book, result.meta);
-      applyReaderTheme();
-      refreshHighlights();
+      await hydrateDesktopNotes(book);
+      onBeforeOpen(book);
+      if (state.view === 'reader') await closeReader();
+      setAdapter(null);
 
-      const toolbar = createToolbar();
-      setToolbar(toolbar);
-      toolbar?.updateTheme?.(state.readerTheme);
-      const resizer = createResizer(result.adapter);
-      setResizer(resizer);
-      resizer?.init?.();
-      const sizes = resizer?.getSizes?.();
-      if (sizes) {
-        state.collapsed.left = Boolean(sizes.isLeftCollapsed);
-        state.collapsed.right = Boolean(sizes.isRightCollapsed);
+      state.currentBook = book;
+      state.readSessionSeconds = 0;
+      state.readSessionFinished = false;
+      state.view = 'reader';
+      state.loadingReader = true;
+      state.dict.result = null;
+      state.dictViewMode = config.dictDefinitionMode || state.dictViewMode;
+      await nextTick();
+
+      try {
+        const note = jump.noteId ? resolveNote(book, jump.noteId) : null;
+        const result = await lifecycleManager.loadBook(getReaderHost(), book, {
+          note,
+          chapterIndex: Number.isInteger(jump.chapter) ? jump.chapter : undefined,
+        });
+        setAdapter(result.adapter, result.route);
+        if (usesDesktopVault() && book.recordId) {
+          try {
+            await reportVaultOpen(async () => {
+              const { confirmVaultOpen } = await loadVaultOpenFacade();
+              return confirmVaultOpen(book);
+            });
+          } catch (error) {
+            logger.warn?.('[reader-actions] 桌面确认打开失败', book.recordId, error);
+          }
+        }
+        state.toc = resolveOpenToc(book, result.meta?.toc, flattenToc, {
+          allowFallback: Boolean(globalThis.readnestDesktop),
+        });      rebuildTocFollowIndex(book, result.meta);
+        applyReaderTheme();
+        refreshHighlights();
+
+        const toolbar = createToolbar();
+        setToolbar(toolbar);
+        toolbar?.updateTheme?.(state.readerTheme);
+        const resizer = createResizer(result.adapter);
+        setResizer(resizer);
+        resizer?.init?.();
+        const sizes = resizer?.getSizes?.();
+        if (sizes) {
+          state.collapsed.left = Boolean(sizes.isLeftCollapsed);
+          state.collapsed.right = Boolean(sizes.isRightCollapsed);
+        }
+
+        const alreadyFinished = book.isFinished === true || book.readingStatus === 'finished';
+        book.isFinished = alreadyFinished;
+        book.readingStatus = alreadyFinished ? 'finished' : 'reading';
+        book.lastReadAt = Number(now());
+        book.updatedAt = book.lastReadAt;
+        scheduleSave(book);
+        await lifecycleManager.setFinished(false);
+        sessionController.startReadingSession();
+        return true;
+      } catch (error) {
+        await closeReader().catch(() => {});
+        throw error;
       }
-
-      const alreadyFinished = book.isFinished === true || book.readingStatus === 'finished';
-      book.isFinished = alreadyFinished;
-      book.readingStatus = alreadyFinished ? 'finished' : 'reading';
-      book.lastReadAt = Number(now());
-      book.updatedAt = book.lastReadAt;
-      scheduleSave(book);
-      await lifecycleManager.setFinished(false);
-      sessionController.startReadingSession();
-      return true;
-    } catch (error) {
-      await closeReader().catch(() => {});
-      throw error;
     } finally {
       state.loadingReader = false;
     }

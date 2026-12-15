@@ -221,22 +221,20 @@ export function createBackupStatusController(options = {}) {
     }
 
     /**
-     * 归一化真实写入结果：显式 false / null 为失败，其余（含 undefined）为成功。
+     * 归一化真实写入结果：仅显式 true 判成功；false / null / undefined 及其他返回值一律失败。
      *
      * @param {*} value 适配器返回值。
      * @returns {{ ok: boolean, rejected: boolean, mirrorFailure: boolean }}
      */
     function normalize(value) {
-        if (value === false || value === null) {
-            let mirrorFailure = false;
-            try {
-                mirrorFailure = Boolean(adapter?.lastMirrorFailure);
-            } catch {
-                mirrorFailure = false;
-            }
-            return { ok: false, rejected: false, mirrorFailure };
+        if (value === true) return { ok: true, rejected: false, mirrorFailure: false };
+        let mirrorFailure = false;
+        try {
+            mirrorFailure = Boolean(adapter?.lastMirrorFailure);
+        } catch {
+            mirrorFailure = false;
         }
-        return { ok: true, rejected: false, mirrorFailure: false };
+        return { ok: false, rejected: false, mirrorFailure };
     }
 
     /**
