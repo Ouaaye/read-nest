@@ -3,7 +3,7 @@
  * @description 书籍详情、全局设置弹窗与全局提示模板。
  */
 
-import { SETTINGS_MODAL_TEMPLATE } from '../ui/settings-controller.js';
+import { SETTINGS_MODAL_TEMPLATE } from './settings-templates.js';
 
 export const bookDetailTemplate = /* html */ `\
     <!-- 书籍详情抽屉（居中） -->
