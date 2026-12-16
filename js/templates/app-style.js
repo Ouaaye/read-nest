@@ -75,27 +75,22 @@ export const APP_STYLE = /* css */ `
 .wr-scroll::-webkit-scrollbar-thumb:hover {
   background: rgba(144, 147, 153, 0.5);
 }
-/* 3. 左侧目录条目：主题自适应的轻量微卡片反馈 */
+/* 3. 左侧目录条目：安静列表反馈（R044：hover 仅底色变化，两行悬挂缩进由模板 padding 承担） */
 .wr-toc-item {
   border-radius: 9px;
   color: var(--reader-text-main);
-  transition: background-color .18s ease, box-shadow .18s ease, color .18s ease, transform .18s ease;
+  text-wrap: pretty;
+  transition: background-color .18s ease, color .18s ease;
 }
 .wr-toc-item:hover,
 .wr-toc-item:focus-visible {
   background-color: var(--reader-hover-bg);
-  box-shadow: var(--reader-hover-shadow);
   color: var(--reader-text-title);
-  transform: translateX(2px);
   outline: none;
 }
 @media (prefers-reduced-motion: reduce) {
   .wr-toc-item {
     transition: none;
-  }
-  .wr-toc-item:hover,
-  .wr-toc-item:focus-visible {
-    transform: none;
   }
 }
 /* 4. 字体下拉框瘦身：120px 上限内单行截断，完整名称由 title 提供 */

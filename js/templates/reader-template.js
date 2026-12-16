@@ -162,7 +162,7 @@ export const readerTemplate = /* html */ `\
         <div class="wr-scroll flex-1 p-3 text-sm">
           <template v-if="state.leftTab === 'toc'">
             <p v-if="!state.toc.length" style="color:var(--reader-text-sub)">该书没有目录</p>
-            <button v-for="(item, i) in state.toc" :key="i" class="wr-toc-item block w-full text-left py-1.5 truncate"
+            <button v-for="(item, i) in state.toc" :key="i" class="wr-toc-item w-full text-left py-2 line-clamp-2 break-words leading-snug"
                     :class="i === state.activeTocIndex ? 'wr-reader-accent-soft wr-reader-accent-border font-bold border-l-2' : ''"
                     :data-toc-idx="i" :title="item.label" :aria-label="item.label"
                     :aria-current="i === state.activeTocIndex ? 'location' : null"
@@ -176,10 +176,10 @@ export const readerTemplate = /* html */ `\
   class="mb-3 pb-2 border-b"
   style="border-color:var(--reader-border-line)">
               <div class="flex justify-between items-center mb-1">
-                <div class="text-xs" style="color:var(--reader-text-sub)">{{ n.chapterTitle && n.chapterTitle !== '定位未知' ? n.chapterTitle : ('第 ' + (n.chapterIndex + 1) + ' 章') }}</div>
+                <div class="text-xs break-words leading-snug" style="color:var(--reader-text-sub)">{{ n.chapterTitle && n.chapterTitle !== '定位未知' ? n.chapterTitle : ('第 ' + (n.chapterIndex + 1) + ' 章') }}</div>
 
               </div>
-              <blockquote class="pl-2 border-l-4 cursor-pointer hover:opacity-80 transition-opacity"
+              <blockquote class="pl-2 border-l-4 cursor-pointer hover:opacity-80 transition-opacity break-words"
                           :class="isNoteQuoteExpanded(n) ? 'max-h-60 overflow-y-auto' : 'line-clamp-3 text-ellipsis overflow-hidden'"
                           :title="n.quote"
                           :style="{borderColor: ({yellow:'var(--hl-yellow-muted)',blue:'var(--hl-blue-muted)',pink:'var(--hl-pink-muted)',green:'var(--hl-green-muted)',purple:'var(--hl-purple-muted)'})[n.color] || 'var(--hl-yellow-muted)'}"
@@ -191,7 +191,7 @@ export const readerTemplate = /* html */ `\
                       @click.stop="toggleNoteQuoteExpanded(n)">{{ isNoteQuoteExpanded(n) ? '收起' : '展开全文' }}</button>
               <p v-if="n.comment" class="mt-1 whitespace-pre-wrap flex items-start gap-1">
                 <span class="shrink-0" :style="{color: ({yellow:'var(--hl-yellow-muted)',blue:'var(--hl-blue-muted)',pink:'var(--hl-pink-muted)',green:'var(--hl-green-muted)',purple:'var(--hl-purple-muted)'})[n.color] || 'var(--hl-yellow-muted)'}" v-html="icon('lightbulb', { size: 14 })" aria-hidden="true"></span>
-                <span>{{ n.comment }}</span>
+                <span class="min-w-0 break-words">{{ n.comment }}</span>
               </p>
               <div class="mt-2 flex items-center justify-between gap-2 text-xs" style="color:var(--reader-text-sub)">
                 <span class="whitespace-nowrap">{{ formatNoteTimestamp(n.createdAt) }}</span>
