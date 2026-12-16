@@ -6,6 +6,7 @@
  */
 import { getSelectionAbsoluteOffsets, mergeTextHighlightRanges, HIGHLIGHT_STYLES, MORANDI_COLORS } from '../ui/selection-toolbar.js';
 import { liveNotes } from '../ui/bookshelf-view.js';
+import { resolveTocChapterTitle } from '../core/foliate-adapter.js';
 
 const DEFAULT_COLOR = 'yellow';
 const DEFAULT_STYLE = 'marker';
@@ -44,7 +45,11 @@ export function normalizeLookupWord(value) {
   return /^[A-Za-z]+(?:[-'’][A-Za-z]+)*$/u.test(text) ? text : '';
 }
 
-/** 创建阅读器划线控制器。 */
+/**
+ * 创建阅读器划线控制器，协调选区、图层刷新与笔记持久化。
+ * @param {Object} context 阅读状态、渲染器与持久化等宿主接口。
+ * @returns {Object} 笔记与划线操作接口；持久化由注入的门面执行。
+ */
 export function createReaderNotesController(context = {}) {
   const { state, saveBookNow = async () => {}, showToast = () => {}, nextTick = fn => Promise.resolve().then(fn) } = context;
   const reactive = context.reactive || (value => value);
@@ -74,6 +79,7 @@ export function createReaderNotesController(context = {}) {
   let activeSelection = null;
   let highlightOpSeq = 0;
   let highlightRefreshQueued = false;
+  const observedHighlightAdapters = new WeakSet();
   let wordCardSeq = 0;
   let activeWordCard = null;
   // 桌面线笔记写门面：测试可注入 vaultNotes；生产从 /vault-bookshelf.mjs 懒加载。
@@ -180,13 +186,28 @@ export function createReaderNotesController(context = {}) {
           styleType: note.styleType || DEFAULT_STYLE, comment: note.comment, hasComment: hasThought(note),
         }))));
       } else {
-        adapter.renderHighlights?.(notesOf(book).filter(note => note.cfi).map(note => ({
-          cfi: note.cfi, color: color(note.color), styleType: note.styleType || DEFAULT_STYLE, hasComment: hasThought(note),
+        if (typeof adapter.getAnnotationChapterLabel === 'function' && typeof adapter.on === 'function'
+          && !observedHighlightAdapters.has(adapter)) {
+          adapter.on('highlight-sync-warning', (issues) => {
+            if (getAdapter() !== adapter) return;
+            const failed = issues.filter(issue => issue.reason !== 'overlay-pending');
+            if (failed.length) showToast('部分划线绘制失败，请重新打开本章后查看');
+            else showToast('划线图层尚未就绪，将在章节图层建立后重试');
+          });
+          observedHighlightAdapters.add(adapter);
+        }
+        const notes = notesOf(book);
+        const anchored = notes.filter(note => typeof note.cfi === 'string' && note.cfi.startsWith('epubcfi('));
+        if (anchored.length < notes.length) showToast('部分笔记缺少可绘制的 EPUB 定位，仍可在笔记列表查看');
+        adapter.renderHighlights?.(anchored.map(note => ({
+          id: note.id, cfi: note.cfi, color: color(note.color),
+          styleType: note.styleType || DEFAULT_STYLE, hasComment: hasThought(note),
         })));
       }
       return true;
     } catch (error) {
       console.error('[reader-notes] 绘制高亮失败', error);
+      showToast('划线绘制失败，请重新打开本章后查看');
       return false;
     }
   }
@@ -407,17 +428,27 @@ export function createReaderNotesController(context = {}) {
         const target = await resolveCfiWithTimeout(view, lockingCfi, '选区');
         const offsets = getSelectionAbsoluteOffsets(selection.range.cloneRange());
         if (!offsets || offsets.endOffset <= offsets.startOffset) throw new Error('无法计算章节字符坐标');
-        Object.assign(note, {
-          chapterIndex: target.index, cfi: lockingCfi, startOffset: offsets.startOffset,
-          endOffset: offsets.endOffset, quote: offsets.text, paragraphText: offsets.paragraphText,
-          coordinateSpace: offsets.coordinateSpace,
-        });
         const doc = offsets.root.ownerDocument;
         // 桌面书架投影不带 notes：先补空数组再快照，避免把「缺字段」误判成并发改动。
         book.notes ||= [];
         const snapshot = book.notes.slice();
         const versionOf = old => Number(old.updatedAt) || 0;
         const snapshotVersions = new Map(snapshot.filter(Boolean).map(old => [old.id, versionOf(old)]));
+        let annotationLabel = '';
+        try {
+          annotationLabel = (await engine.getAnnotationChapterLabel?.(lockingCfi)) || '';
+        } catch {
+          console.warn('[reader-notes] 注解章名读取失败，使用目录或章号回退');
+        }
+        const chapterTitle = annotationLabel === '定位未知' ? '' : annotationLabel;
+        Object.assign(note, {
+          chapterIndex: target.index,
+          chapterTitle: chapterTitle || resolveTocChapterTitle(book, target.index)
+            || resolveTocChapterTitle(view.book, target.index),
+          cfi: lockingCfi, startOffset: offsets.startOffset,
+          endOffset: offsets.endOffset, quote: offsets.text, paragraphText: offsets.paragraphText,
+          coordinateSpace: offsets.coordinateSpace,
+        });
         const normalized = await normalizeOldHighlightsForMerge(snapshot, {
           target, offsets, doc,
           resolveCfi: (cfi, label) => resolveCfiWithTimeout(view, cfi, label),
@@ -440,19 +471,21 @@ export function createReaderNotesController(context = {}) {
         });
         if (changedInWindow) throw new Error('笔记已更新，请重新执行划线');
         const merged = result.mergedNote;
-        const unionRange = doc.createRange();
-        const walker = doc.createTreeWalker(offsets.root, 4);
-        let total = 0; let textNode; let startSet = false; let endSet = false;
-        while ((textNode = walker.nextNode())) {
-          const next = total + textNode.data.length;
-          if (!startSet && merged.startOffset <= next) { unionRange.setStart(textNode, merged.startOffset - total); startSet = true; }
-          if (startSet && merged.endOffset <= next) { unionRange.setEnd(textNode, merged.endOffset - total); endSet = true; break; }
-          total = next;
+        if (result.absorbedNotes.length) {
+          const unionRange = doc.createRange();
+          const walker = doc.createTreeWalker(offsets.root, 4);
+          let total = 0; let textNode; let startSet = false; let endSet = false;
+          while ((textNode = walker.nextNode())) {
+            const next = total + textNode.data.length;
+            if (!startSet && merged.startOffset < next) { unionRange.setStart(textNode, merged.startOffset - total); startSet = true; }
+            if (startSet && merged.endOffset <= next) { unionRange.setEnd(textNode, merged.endOffset - total); endSet = true; break; }
+            total = next;
+          }
+          if (!startSet || !endSet) throw new Error('合并范围无法映射回正文');
+          const mergedCfi = view.getCFI(target.index, unionRange);
+          if (typeof mergedCfi !== 'string' || !mergedCfi.trim()) throw new Error('无法生成合并划线的 EPUB 定位');
+          merged.cfi = mergedCfi;
         }
-        if (!startSet || !endSet) throw new Error('合并范围无法映射回正文');
-        const mergedCfi = view.getCFI(target.index, unionRange);
-        merged.cfi = typeof mergedCfi === 'string' && mergedCfi.trim() ? mergedCfi : lockingCfi;
-        merged.quote = offsets.paragraphText.slice(merged.startOffset, merged.endOffset);
         book.notes = result.mergedNotes;
         removedNotes.push(...result.absorbedNotes);
       } else if (validRange(note)) {

@@ -176,7 +176,7 @@ export const readerTemplate = /* html */ `\
   class="mb-3 pb-2 border-b"
   style="border-color:var(--reader-border-line)">
               <div class="flex justify-between items-center mb-1">
-                <div class="text-xs" style="color:var(--reader-text-sub)">{{ n.chapterTitle || ('第 ' + (n.chapterIndex + 1) + ' 章') }}</div>
+                <div class="text-xs" style="color:var(--reader-text-sub)">{{ n.chapterTitle && n.chapterTitle !== '定位未知' ? n.chapterTitle : ('第 ' + (n.chapterIndex + 1) + ' 章') }}</div>
 
               </div>
               <blockquote class="pl-2 border-l-4 cursor-pointer hover:opacity-80 transition-opacity"

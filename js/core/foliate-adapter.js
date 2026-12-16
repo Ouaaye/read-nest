@@ -15,7 +15,7 @@
  * 由于 Foliate 未发布 npm 稳定版，生产环境请通过 options.cdnBase 固定到具体 commit。
  *
  * 事件：'relocate'（进度变化）、'select'（划词）、'load'（章节文档加载完成）、
- *       'finish-book'（用户在末章主动确认读完）。
+ *       'finish-book'（用户在末章主动确认读完）、'highlight-sync-warning'（划线绘制或图层降级）。
  */
 
 import { READER_THEMES } from '../config/themes.js';
@@ -31,7 +31,10 @@ export { LOCATION_VALIDATION_MODES };
 export const DEFAULT_FOLIATE_CDN = 'https://cdn.jsdelivr.net/gh/johnfactotum/foliate-js@78914aef4466eb960965702401634c2cb348e9b1';
 
 /** 适配器支持的事件名。 */
-export const ADAPTER_EVENTS = Object.freeze(['relocate', 'select', 'load', 'note-click', 'finish-book']);
+export const ADAPTER_EVENTS = Object.freeze(['relocate', 'select', 'load', 'note-click', 'finish-book', 'highlight-sync-warning']);
+
+/** 为图层生成独立的笔记键；原始 CFI 始终用于定位。 */
+const highlightKey = note => JSON.stringify([note.id ?? null, note.cfi]);
 
 /** 章节或 PDF 共用正文桥：通知宿主，延迟提交无选区的单击；返回解绑及取消待翻页函数。 */
 export function bindReaderBodyEvents(surface, host, options = {}) {
@@ -360,6 +363,35 @@ function normalizeToc(items) {
 }
 
 /**
+ * 从书籍目录读取节名。索引映射优先取显式章节号或书脊路径；无链接的数组可按索引读取。
+ * @param {Object} book 书籍及其目录和可用的章节元数据。
+ * @param {number} index 从零开始的章节索引。
+ * @returns {string} 已知节名或空串，无副作用。
+ */
+export function resolveTocChapterTitle(book, index) {
+    if (!Number.isSafeInteger(index) || index < 0 || !Array.isArray(book?.toc)) return '';
+    const sectionHref = book.sections?.[index]?.id
+        || (book.chapters?.length === book.sectionCount ? book.chapters?.[index]?.href : '');
+    const find = (items, positional = false) => {
+        for (const [position, item] of items.entries()) {
+            const href = item?.href;
+            const itemIndex = item?.chapterIndex ?? item?.index;
+            if (itemIndex === index || href === String(index)
+                || (sectionHref && typeof href === 'string' && href.split('#')[0] === sectionHref)
+                || (positional && itemIndex == null && !href && position === index)) {
+                const title = pickText(item?.label ?? item?.title).trim();
+                if (title && title !== '定位未知') return title;
+            }
+            const children = item?.subitems ?? item?.children;
+            const title = Array.isArray(children) ? find(children) : '';
+            if (title) return title;
+        }
+        return '';
+    };
+    return find(book.toc, book.toc.every(item => !item?.href && !item?.subitems?.length && !item?.children?.length));
+}
+
+/**
  * 让出一帧，等待 foliate paginator 的延迟回调（setStyles 内的 requestAnimationFrame）
  * 在视图仍有效时跑完。页面隐藏等 rAF 不触发的情况下最多等 50ms，避免销毁悬挂。
  * @returns {Promise<void>}
@@ -416,6 +448,7 @@ export class FoliateAdapter {
             load: new Set(),
             'note-click': new Set(),
             'finish-book': new Set(),
+            'highlight-sync-warning': new Set(),
         };
         this._themeConfig = { ...DEFAULT_THEME };
         this._notes = [];
@@ -559,43 +592,43 @@ export class FoliateAdapter {
         view.addEventListener('load', (e) => this._onSectionLoad(e.detail));
         // 使用 Foliate 的原生注解命中事件，避免自行查找正文标签。
         view.addEventListener('show-annotation', async (event) => {
-            const cfi = event.detail?.value;
+            const { value, range } = event.detail || {};
+            const note = this._paintedNotes.get(value);
+            const cfi = note?.cfi || (typeof value === 'string' && value.startsWith('epubcfi(') ? value : '');
             if (typeof cfi === 'string' && cfi) {
                 let rect = null;
                 try {
                     // 先解析 CFI 获取目标位置信息
-                    const target = await view.resolveCFI(cfi);
-                    if (target && typeof target.anchor === 'function') {
+                    let hitRange = range;
+                    if (!hitRange) {
+                        const target = await view.resolveCFI(cfi);
                         // 按 target.index 匹配对应的 content.doc
                         const contents = this._view?.renderer?.getContents?.() || [];
-                        const content = contents.find(c => c.index === target.index);
-                        const doc = content?.doc;
-                        if (doc) {
-                            const range = target.anchor(doc);
-                            if (range) {
-                                const bounds = range.getBoundingClientRect();
-                                // iframe 内坐标 → 宿主页面绝对坐标
-                                const frame = doc.defaultView?.frameElement?.getBoundingClientRect();
-                                rect = {
-                                    left: bounds.left + (frame?.left || 0),
-                                    top: bounds.top + (frame?.top || 0),
-                                    width: bounds.width,
-                                    height: bounds.height,
-                                };
-                            }
-                        }
+                        const doc = contents.find(c => c.index === target?.index)?.doc;
+                        if (doc) hitRange = target.anchor?.(doc);
+                    }
+                    if (hitRange) {
+                        const bounds = hitRange.getBoundingClientRect();
+                        const doc = hitRange.startContainer?.ownerDocument;
+                        const frame = doc?.defaultView?.frameElement?.getBoundingClientRect();
+                        rect = {
+                            left: bounds.left + (frame?.left || 0),
+                            top: bounds.top + (frame?.top || 0),
+                            width: bounds.width,
+                            height: bounds.height,
+                        };
                     }
                 } catch {
                     // 解析失败时不传递 rect
                 }
-                this._emit('note-click', { cfi, rect });
+                this._emit('note-click', { cfi, rect, noteId: note?.id });
             }
         });
         // 高亮绘制：Foliate 在每个章节 overlayer 创建后回调 draw-annotation
         view.addEventListener('draw-annotation', (event) => {
-            const { draw, annotation } = event.detail;
+            const { draw, annotation, range } = event.detail;
 
-            draw((rects) => {
+            const paint = (rects) => {
                 const doc = this.container.ownerDocument;
                 const ns = 'http://www.w3.org/2000/svg';
                 const hasComment = Boolean(annotation.hasComment);
@@ -668,7 +701,9 @@ export class FoliateAdapter {
                     }
                 }
                 return group;
-            }, {});
+            };
+            if (annotation.paintHighlight) annotation.paintHighlight(range, paint);
+            else draw(paint, {});
         });
         // Foliate View 在 attach 图层前发出 create-overlay；排入队列后再恢复本章。
         view.addEventListener('create-overlay', ({ detail }) => {
@@ -1105,7 +1140,21 @@ export class FoliateAdapter {
         return start.compareBoundaryPoints(0, oldEnd) < 0
           && oldStart.compareBoundaryPoints(0, end) < 0;
     }
-    /** 缓存最新有效注解，按 CFI 差分并串行提交到底层。 */
+    /**
+     * 读取 Foliate 注解接口返回的章名。移除模式只访问原生 CFI 键，阅读器划线使用独立图层键。
+     * @param {string} cfi 选区原生 CFI。
+     * @returns {Promise<string>} 注解接口提供的章名，缺失时返回空串。
+     */
+    async getAnnotationChapterLabel(cfi) {
+        const metadata = await this._view?.addAnnotation?.({ value: cfi }, true);
+        return pickText(metadata?.label).trim();
+    }
+
+    /**
+     * 缓存最新有效注解，按笔记 ID 与 CFI 差分并串行提交到底层；图层问题通过事件通知。
+     * @param {Object[]} notes 待绘制注解。
+     * @returns {Promise<void>} 本次图层同步完成信号。
+     */
     renderHighlights(notes) {
         this._assertAlive();
         if (!Array.isArray(notes)) {
@@ -1113,7 +1162,7 @@ export class FoliateAdapter {
         }
         this._notes = [...new Map(notes
             .filter(n => n && typeof n.cfi === 'string' && n.cfi.startsWith('epubcfi('))
-            .map(n => [n.cfi, {
+            .map(n => [highlightKey(n), {
                 ...n,
                 color: n.color || '#E3CB8F',
                 styleType: n.styleType || 'marker',
@@ -1132,42 +1181,74 @@ export class FoliateAdapter {
                     if (old.index === recreatedIndex) this._paintedNotes.delete(cfi);
                 }
             }
-            const desired = new Map(this._notes.map(n => [n.cfi, n]));
-            for (const [cfi] of this._paintedNotes) {
-                if (!desired.has(cfi)) {
-                    await view.deleteAnnotation({ value: cfi });
-                    this._paintedNotes.delete(cfi);
+            const desired = new Map(this._notes.map(n => [highlightKey(n), n]));
+            const issues = [];
+            const getContent = index => view.renderer?.getContents?.().find(entry => entry.index === index);
+            for (const [key, old] of this._paintedNotes) {
+                if (desired.has(key)) continue;
+                try {
+                    getContent(old.index)?.overlayer?.remove(key);
+                    this._paintedNotes.delete(key);
+                } catch (error) {
+                    issues.push({ reason: 'remove-failed', noteId: old.id, cfi: old.cfi, error });
                 }
             }
-            for (const [cfi, note] of desired) {
+            for (const [key, note] of desired) {
                 if (this._destroyed || this._view !== view) return;
-                const old = this._paintedNotes.get(cfi);
-                if (old && old.color === note.color
+                const old = this._paintedNotes.get(key);
+                if (old && !old.needsPaint && old.color === note.color
                     && old.styleType === note.styleType
                     && old.hasComment === note.hasComment) continue;
-                const target = await view.resolveCFI(cfi);
-                const loaded = view.renderer?.getContents?.().some(
-                    entry => entry.index === target.index && entry.overlayer);
-                // 未加载章节只缓存，不把“尚未绘制”误记成已绘制。
-                if (!loaded) continue;
-                // 坐标（CFI）未变但颜色 / 线型 / 想法标记变更：先注销旧注解节点，再按新样式重挂，
-                // 否则底层按 value 复用旧图层，样式永远停留在首次绘制结果。
-                if (old && typeof view.deleteAnnotation === 'function') {
-                    try { await view.deleteAnnotation({ value: cfi }); }
-                    catch (error) { console.warn('[FoliateAdapter] 旧注解注销失败，转为覆盖重挂', error); }
+                const { cfi, id: noteId } = note;
+                try {
+                    const target = await view.resolveCFI(cfi);
+                    if (this._destroyed || this._view !== view) return;
+                    if (!Number.isSafeInteger(target?.index) || target.index < 0) throw new Error('划线 CFI 无法定位章节');
+                    const content = getContent(target.index);
+                    // 未加载项留在 _notes，create-overlay 会重放；已加载但无图层则报告降级。
+                    if (!content?.overlayer) {
+                        if (content) issues.push({ reason: 'overlay-pending', noteId, cfi });
+                        continue;
+                    }
+                    let painted = false;
+                    let failed = false;
+                    let paintError;
+                    await view.addAnnotation({ ...note, value: cfi, paintHighlight: (range, draw) => {
+                        try {
+                            // Foliate 仍按原生 CFI 解析 Range，图层以复合键替换同条旧样式。
+                            const overlayer = getContent(target.index)?.overlayer;
+                            if (overlayer) {
+                                overlayer.add(key, range, draw, {});
+                                painted = true;
+                            }
+                        } catch (error) {
+                            // DOM 事件监听器的异常不会冒泡到 addAnnotation 的 Promise。
+                            failed = true;
+                            paintError = error;
+                        }
+                    } });
+                    if (this._destroyed || this._view !== view) return;
+                    if (failed) throw paintError;
+                    if (painted) this._paintedNotes.set(key, { ...note, index: target.index });
+                    else {
+                        this._paintedNotes.delete(key);
+                        issues.push({ reason: 'overlay-pending', noteId, cfi });
+                    }
+                } catch (error) {
+                    if (old) old.needsPaint = true;
+                    issues.push({ reason: 'paint-failed', noteId, cfi, error });
                 }
-                await view.addAnnotation({ ...note, value: cfi });
-                this._paintedNotes.set(cfi, { ...note, index: target.index });
             }
+            if (issues.length) this._emit('highlight-sync-warning', issues);
         }).catch(error => {
-            if (!this._destroyed) console.error('[FoliateAdapter] 注解同步失败', error);
+            if (!this._destroyed && this._view === view) this._emit('highlight-sync-warning', [{ reason: 'sync-failed', error }]);
         });
         return this._highlightQueue;
     }
 
     /**
      * 注册事件监听。
-     * @param {'relocate'|'select'|'load'} eventName
+     * @param {string} eventName ADAPTER_EVENTS 中的事件名。
      * @param {Function} handler
      */
     on(eventName, handler) {
@@ -3191,23 +3272,31 @@ export async function __testFoliateAdapterSuite() {
     adapter.renderHighlights([{ cfi: 'bad' }, { cfi: 'epubcfi(/6/4)' }, null]);
     assert(adapter._notes.length === 1, '非法笔记应被过滤');
 
-    // 4b. 坐标未变但颜色 / 线型变更：必须先注销旧注解再重挂，未变更则跳过
+    // 4b. 坐标未变但颜色 / 线型变更：按相同的图层键替换，未变更则跳过。
     const syncLog = [];
+    const fakeOverlayer = {
+        add: key => syncLog.push('paint:' + key),
+        remove: key => syncLog.push('del:' + key),
+    };
     const fakeView = {
-        renderer: { getContents: () => [{ index: 0, overlayer: {} }] },
+        renderer: { getContents: () => [{ index: 0, overlayer: fakeOverlayer }] },
         resolveCFI: async () => ({ index: 0 }),
-        addAnnotation: async annotation => syncLog.push('add:' + annotation.value + ':' + annotation.color + ':' + annotation.styleType),
-        deleteAnnotation: async annotation => syncLog.push('del:' + annotation.value),
+        addAnnotation: async annotation => {
+            syncLog.push('add:' + annotation.value + ':' + annotation.color + ':' + annotation.styleType);
+            annotation.paintHighlight();
+        },
     };
     adapter._paintedNotes.clear();
     adapter._view = fakeView;
     adapter._book = { id: 'stub-book' };
     await adapter.renderHighlights([{ cfi: 'epubcfi(/6/4)', color: '#3B82F6', styleType: 'underline' }]);
-    assert(syncLog.length === 1 && syncLog[0] === 'add:epubcfi(/6/4):#3B82F6:underline', '首次绘制直接挂载');
+    const paintLog = 'paint:' + highlightKey({ cfi: 'epubcfi(/6/4)' });
+    assert(syncLog.length === 2 && syncLog[0] === 'add:epubcfi(/6/4):#3B82F6:underline' && syncLog[1] === paintLog,
+        '首次绘制直接挂载');
     syncLog.length = 0;
     await adapter.renderHighlights([{ cfi: 'epubcfi(/6/4)', color: '#EC4899', styleType: 'marker' }]);
-    assert(syncLog[0] === 'del:epubcfi(/6/4)' && syncLog[1] === 'add:epubcfi(/6/4):#EC4899:marker',
-        '颜色/线型变更必须先注销旧注解再按新样式重挂');
+    assert(syncLog[0] === 'add:epubcfi(/6/4):#EC4899:marker' && syncLog[1] === paintLog,
+        '颜色/线型变更必须沿用图层键更新样式');
     syncLog.length = 0;
     await adapter.renderHighlights([{ cfi: 'epubcfi(/6/4)', color: '#EC4899', styleType: 'marker' }]);
     assert(syncLog.length === 0, '样式未变的注解不得重复重绘');

@@ -3,6 +3,8 @@
  * @description 桌面普通导入与书架投影。待导入源字节只在解析所需的内存范围内保留。
  */
 
+import { resolveTocChapterTitle } from '../../../js/core/foliate-adapter.js';
+
 const READ_CHUNK_BYTES = 8 * 1024 * 1024;
 
 /** 内嵌封面允许过桥的图片类型；与 Main 侧白名单一致。 */
@@ -189,9 +191,10 @@ function toEpochMilliseconds(value) {
  * 把金库笔记记录适配成阅读器消费的笔记形状；墓碑条目返回 null 由调用方过滤。
  * 定位字段优先取 Main 统一容器的 `anchor`，同时兼容直接写入时携带的顶层旧字段。
  * @param {Object} record 金库 `notes[]` 记录。
+ * @param {Object} [book] 已有的书籍目录；缺失时由阅读器显示章号。
  * @returns {Object|null} 渲染层笔记；已删除或缺少笔记 ID 时返回 null。
  */
-export function adaptVaultNote(record) {
+export function adaptVaultNote(record, book) {
     if (!record || typeof record !== 'object') return null;
     if (record.isDeleted === true) return null;
     const id = typeof record.id === 'string' && record.id
@@ -217,6 +220,10 @@ export function adaptVaultNote(record) {
     const chapterIndex = Number.isSafeInteger(anchor.chapterIndex)
         ? anchor.chapterIndex
         : (Number.isSafeInteger(record.chapterIndex) ? record.chapterIndex : 0);
+    const chapter = String(entry.chapter || '');
+    const chapterTitle = chapter === '定位未知' && Number.isSafeInteger(anchor.chapterIndex) && anchor.chapterIndex >= 0
+        ? resolveTocChapterTitle(book, anchor.chapterIndex)
+        : chapter;
 
     const createdMs = toEpochMilliseconds(record.createdAt);
     const updatedMs = toEpochMilliseconds(record.updatedAt);
@@ -228,7 +235,7 @@ export function adaptVaultNote(record) {
         chapterIndex,
         chapterTitle: Number.isSafeInteger(pageNumber) && pageNumber > 0
             ? `第 ${pageNumber} 页`
-            : String(entry.chapter || ''),
+            : chapterTitle,
         quote: joinNoteParagraphs(entry.quote) || joinNoteParagraphs(record.quote),
         styleType: String(record.styleType || record.style || 'marker'),
         color: NOTE_COLOR_TOKENS.includes(record.color) ? record.color : 'yellow',
@@ -283,7 +290,7 @@ export async function readVaultNotes(vault = globalThis.readnestDesktop?.vault, 
     if (!payload || !Array.isArray(payload.notes)) {
         return notesFailure('read-notes-malformed', '金库笔记响应缺少 notes 数组。');
     }
-    const notes = payload.notes.map(adaptVaultNote).filter(Boolean);
+    const notes = payload.notes.map(record => adaptVaultNote(record, book)).filter(Boolean);
     return { ok: true, recordId, versionId, notes };
 }
 
@@ -301,8 +308,14 @@ export async function readVaultNotes(vault = globalThis.readnestDesktop?.vault, 
  */
 export function toVaultNoteDraft(note) {
     const source = note && typeof note === 'object' ? note : {};
+    const chapterTitle = String(source.chapterTitle ?? '').trim();
+    const chapterIndex = source.chapterIndex;
+    const hasChapterIndex = Number.isSafeInteger(chapterIndex) && chapterIndex >= 0;
     const draft = {
-        chapter: String(source.chapterTitle ?? '').trim(),
+        // Main 会把空章名归一化为「定位未知」；有效索引可稳定生成章号。
+        chapter: chapterTitle && chapterTitle !== '定位未知'
+            ? chapterTitle
+            : (hasChapterIndex ? `第 ${chapterIndex + 1} 章` : ''),
         quote: String(source.quote ?? ''),
         comment: String(source.comment ?? ''),
         color: NOTE_COLOR_TOKENS.includes(source.color) ? source.color : 'yellow',
@@ -317,8 +330,8 @@ export function toVaultNoteDraft(note) {
         : '';
     const anchor = page ? { engine: 'pdf', page } : { engine: 'epub' };
     if (cfi && !page) anchor.cfi = cfi;
-    if (Number.isSafeInteger(source.chapterIndex) && source.chapterIndex >= 0) {
-        anchor.chapterIndex = source.chapterIndex;
+    if (hasChapterIndex) {
+        anchor.chapterIndex = chapterIndex;
     }
     const start = source.startOffset;
     const end = source.endOffset;
