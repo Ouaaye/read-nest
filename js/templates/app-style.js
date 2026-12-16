@@ -39,6 +39,15 @@ export const APP_STYLE = /* css */ `
   margin-bottom: -3.5rem;
   pointer-events: none;
 }
+/* R042：顶栏书名截断规则从 768px 媒体段提升为全局，桌面宽度下超长书名不得挤爆中段/右段 */
+.reader-shell > header[data-reader-chrome] > div:first-child {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+.reader-shell > header[data-reader-chrome] > div:first-child .wr-reader-book-title {
+  flex: 1 1 auto;
+  min-width: 0;
+}
 @media (prefers-reduced-motion: reduce) {
   .reader-shell > header[data-reader-chrome] {
     transition: none;
@@ -118,6 +127,8 @@ mark{background:var(--hl-yellow-mask);color:inherit;border-radius:2px}
 .wr-shelf-select-xs{padding:.1rem .4rem;font-size:10px}
 .wr-shelf-btn{border:1px solid var(--shelf-border-color);background:var(--shelf-bg-elevated);color:var(--shelf-text-primary);transition:background-color .18s ease,border-color .18s ease}
 .wr-shelf-btn:hover{background:color-mix(in srgb,var(--shelf-text-primary) 7%,var(--shelf-bg-elevated));border-color:color-mix(in srgb,var(--shelf-text-primary) 18%,var(--shelf-border-color))}
+/* R042：preflight 将 svg 置为块级；图标宿主兜底恢复行内基线，非 flex 容器不再顶成独立行 */
+.wr-shelf-btn svg,.wr-reader-accent-bg svg{display:inline-block;vertical-align:-0.125em}
 /* FEAT-WISH-01：手动想读表单只消费书架主题 Token，明暗主题共用 */
 .wr-shelf-wish-form{border-color:var(--shelf-border-color);background:var(--shelf-bg-card)}
 .wr-shelf-wish-input{display:block;background:var(--shelf-bg-elevated);border:1px solid var(--shelf-border-color);color:var(--shelf-text-primary)}
@@ -538,14 +549,6 @@ body.wr-mobile-drawer-lock {
     gap: .5rem;
     padding-left: .75rem;
     padding-right: .75rem;
-  }
-  .reader-shell > header[data-reader-chrome] > div:first-child {
-    flex: 1 1 auto;
-    min-width: 0;
-  }
-  .reader-shell > header[data-reader-chrome] > div:first-child .wr-reader-book-title {
-    flex: 1 1 auto;
-    min-width: 0;
   }
   .reader-shell > header[data-reader-chrome] > div:last-child {
     flex: 0 0 auto;

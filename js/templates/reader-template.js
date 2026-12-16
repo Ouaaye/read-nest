@@ -55,7 +55,7 @@ export const readerTemplate = /* html */ `\
       <div class="flex items-center space-x-2 flex-1 justify-end min-w-0">
         <label class="relative px-2.5 sm:px-3 py-1.5 rounded-full border text-xs transition hover:opacity-80 cursor-pointer shrink-0"
                style="background:var(--reader-bg-elevated);color:var(--reader-text-main);border-color:var(--reader-border-line)">
-          <span><span class="shrink-0" v-html="icon('palette', { size: 14 })" aria-hidden="true"></span><span class="hidden sm:inline"> 主题 ▾</span></span>
+          <span class="inline-flex items-center gap-1"><span class="shrink-0" v-html="icon('palette', { size: 14 })" aria-hidden="true"></span><span class="hidden sm:inline"> 主题 ▾</span></span>
           <select :value="state.readerTheme" @change="setReaderTheme($event.target.value)" class="absolute inset-0 h-full w-full opacity-0 cursor-pointer" aria-label="阅读主题">
             <option v-for="(t, id) in READER_THEMES" :key="id" :value="id">{{ t.name || id }}</option>
           </select>
@@ -111,12 +111,12 @@ export const readerTemplate = /* html */ `\
           </div>
         </div>
 
-        <button type="button" @click="exportNotes()" aria-label="导出笔记" class="px-2.5 sm:px-3 py-1.5 rounded-full border text-xs transition hover:opacity-80 cursor-pointer shrink-0"
+        <button type="button" @click="exportNotes()" aria-label="导出笔记" class="px-2.5 sm:px-3 py-1.5 rounded-full border text-xs transition hover:opacity-80 cursor-pointer shrink-0 inline-flex items-center gap-1"
                 style="background:var(--reader-bg-elevated);color:var(--reader-text-main);border-color:var(--reader-border-line)">
           <span class="shrink-0" v-html="icon('download', { size: 14 })" aria-hidden="true"></span><span class="hidden sm:inline"> 导出</span>
         </button>
 
-        <button @click="togglePanel('right')" class="px-3 py-1.5 rounded-full wr-reader-accent-bg text-xs font-medium transition cursor-pointer shrink-0"
+        <button @click="togglePanel('right')" class="px-3 py-1.5 rounded-full wr-reader-accent-bg text-xs font-medium transition cursor-pointer shrink-0 inline-flex items-center gap-1.5"
                 :title="state.collapsed.right ? '展开伴读' : '收起伴读'">
           <span class="shrink-0" v-html="icon('bot', { size: 14 })" aria-hidden="true"></span> 伴读
         </button>
@@ -230,7 +230,7 @@ export const readerTemplate = /* html */ `\
         <!-- 分页流由 Vue 外壳承接末章完结入口，避免向 Foliate 分页文档注入额外块级节点。 -->
         <button v-if="showPaginatedFinish"
                 type="button"
-                class="absolute bottom-4 left-1/2 -translate-x-1/2 z-20 rounded-full border px-5 py-2 text-sm font-semibold shadow-lg transition-opacity"
+                class="absolute bottom-4 left-1/2 -translate-x-1/2 z-20 rounded-full border px-5 py-2 text-sm font-semibold shadow-lg transition-opacity inline-flex items-center gap-1.5"
                 :disabled="state.readSessionFinished"
                 :aria-label="(state.readSessionFinished) ? '全书已读完' : '标记全书已读完'"
                 :style="{
@@ -292,11 +292,11 @@ export const readerTemplate = /* html */ `\
                   {{ formatAIModelLabel(profile) }}{{ profile.id === state.defaultModelId ? '（默认）' : '' }}
                 </option>
               </select>
-              <button class="px-2 py-1.5 rounded-lg border text-xs shrink-0 hover:opacity-80"
+              <button class="px-2 py-1.5 rounded-lg border text-xs shrink-0 hover:opacity-80 inline-flex items-center justify-center"
                       style="background:var(--reader-bg-elevated);color:var(--reader-text-main);border-color:var(--reader-border-line)"
                       @click="openAISettings(currentSession?.modelId || state.defaultModelId)"
                       title="管理模型配置" aria-label="管理模型配置"><span class="shrink-0" v-html="icon('settings', { size: 14 })" aria-hidden="true"></span></button>
-              <button type="button" class="ai-session-drawer-trigger shrink-0 rounded-full border px-2 py-1.5 text-[10px] whitespace-nowrap hover:opacity-80"
+              <button type="button" class="ai-session-drawer-trigger shrink-0 rounded-full border px-2 py-1.5 text-[10px] whitespace-nowrap hover:opacity-80 inline-flex items-center gap-1"
                       style="background:var(--reader-bg-elevated);color:var(--reader-text-main);border-color:var(--reader-border-line)"
                       :aria-expanded="sessionDrawerOpen" aria-haspopup="dialog" title="会话列表"
                       @click.stop="toggleSessionDrawer()"><span class="shrink-0" v-html="icon('messagesSquare', { size: 14 })" aria-hidden="true"></span> 会话 ({{ state.chatSessions.length }})</button>
@@ -322,7 +322,7 @@ export const readerTemplate = /* html */ `\
                         <div class="min-w-0 truncate text-xs" :title="session.title">{{ session.title }}</div>
                         <div v-if="session.chapterTitle" class="mt-0.5 truncate text-[10px]" style="color:var(--reader-text-sub)">{{ session.chapterTitle }}</div>
                       </div>
-                      <button type="button" class="ai-session-delete shrink-0 rounded px-1 text-[11px] leading-5"
+                      <button type="button" class="ai-session-delete shrink-0 rounded px-1 text-[11px] leading-5 inline-flex items-center justify-center"
                               title="删除会话" :aria-label="'删除 ' + session.title"
                               @click.stop="deleteSession(session.id)"><span class="shrink-0" v-html="icon('x', { size: 12 })" aria-hidden="true"></span></button>
                     </div>
@@ -385,7 +385,7 @@ export const readerTemplate = /* html */ `\
                     <div class="ai-md-body leading-relaxed" v-html="renderAssistantMarkdown(m.content, m.streaming)"></div>
                     <div v-if="m.error" class="text-red-400 text-xs mt-1">{{ m.error }}</div>
                     <div v-else-if="m.interrupted" class="text-xs mt-1" style="color:var(--reader-text-sub)">已停止生成，保留已输出内容</div>
-                    <button v-if="!m.streaming && m.content" class="text-xs mt-1.5 wr-reader-accent hover:underline" @click="saveAnswerAsNote(m)"><span class="shrink-0" v-html="icon('lightbulb', { size: 14 })" aria-hidden="true"></span> 存为想法</button>
+                    <button v-if="!m.streaming && m.content" class="text-xs mt-1.5 wr-reader-accent hover:underline inline-flex items-center gap-1" @click="saveAnswerAsNote(m)"><span class="shrink-0" v-html="icon('lightbulb', { size: 14 })" aria-hidden="true"></span> 存为想法</button>
                   </div>
                 </div>
               </div>
@@ -400,7 +400,7 @@ export const readerTemplate = /* html */ `\
                 <span class="min-w-0 flex-1 text-[11px] leading-4 line-clamp-2" :title="currentSession.quote"
                       style="color:var(--reader-text-main)">{{ currentSession.quote }}</span>
                 <button type="button"
-                        class="shrink-0 -mr-1 px-1 py-0.5 rounded text-[11px] leading-4 hover:opacity-70"
+                        class="shrink-0 -mr-1 px-1 py-0.5 rounded text-[11px] leading-4 hover:opacity-70 inline-flex items-center justify-center"
                         style="color:var(--reader-text-sub)"
                         title="清空当前引文，保留历史消息" aria-label="清空引文"
                         @click.stop="clearActiveSessionQuote()"><span class="shrink-0" v-html="icon('x', { size: 12 })" aria-hidden="true"></span></button>
@@ -429,7 +429,7 @@ export const readerTemplate = /* html */ `\
                     </button>
                     <div v-if="!filteredAISkills.length" class="ai-skill-menu-empty">没有匹配的技能</div>
                   </div>
-                  <button type="button" class="ai-skill-menu-add"
+                  <button type="button" class="ai-skill-menu-add inline-flex items-center gap-1"
                           @mousedown.prevent
                           @click.stop="closeAIInputMention(); openSkillManager()"><span class="shrink-0" v-html="icon('plus', { size: 14 })" aria-hidden="true"></span> 添加技能</button>
                 </div>
@@ -457,7 +457,7 @@ export const readerTemplate = /* html */ `\
                     </button>
                     <span v-if="selectedSkillName" class="min-w-0 flex-1 truncate text-[10px]" style="color:var(--reader-text-sub)">{{ selectedSkillName }}</span>
                     <button v-if="selectedSkillName" type="button"
-                            class="shrink-0 px-1 py-0.5 rounded text-[11px] leading-4 hover:opacity-70"
+                            class="shrink-0 px-1 py-0.5 rounded text-[11px] leading-4 hover:opacity-70 inline-flex items-center justify-center"
                             style="color:var(--reader-text-sub)"
                             title="取消技能，按普通对话发送" aria-label="取消技能"
                             @click.stop="clearSelectedSkill()"><span class="shrink-0" v-html="icon('x', { size: 12 })" aria-hidden="true"></span></button>
@@ -490,7 +490,7 @@ export const readerTemplate = /* html */ `\
               <div class="text-[11px] mt-0.5" style="color:var(--reader-text-sub)">划词查询与翻译</div>
             </div>
             <button type="button" data-testid="dict-settings-toggle"
-                    class="px-2.5 py-1.5 rounded-lg border text-xs transition hover:opacity-80 shrink-0"
+                    class="px-2.5 py-1.5 rounded-lg border text-xs transition hover:opacity-80 shrink-0 inline-flex items-center gap-1"
                     style="background:var(--reader-bg-elevated);color:var(--reader-text-main);border-color:var(--reader-border-line)"
                     :aria-expanded="state.dictSettingsOpen"
                     aria-controls="dict-settings-panel"
@@ -618,7 +618,7 @@ export const readerTemplate = /* html */ `\
             </div>
             <div class="text-xs" style="color:var(--reader-text-sub)">来源：{{ formatDictSource(state.dict.result) }}</div>
             <div class="flex flex-wrap items-center gap-2">
-              <button class="px-2.5 py-1 rounded border text-xs" style="background:var(--reader-bg-elevated);color:var(--reader-text-main);border-color:var(--reader-border-line)" @click="askAIAboutQuery()"><span class="shrink-0" v-html="icon('bot', { size: 14 })" aria-hidden="true"></span> 用 AI 深度释义</button>
+              <button class="px-2.5 py-1 rounded border text-xs inline-flex items-center gap-1" style="background:var(--reader-bg-elevated);color:var(--reader-text-main);border-color:var(--reader-border-line)" @click="askAIAboutQuery()"><span class="shrink-0" v-html="icon('bot', { size: 14 })" aria-hidden="true"></span> 用 AI 深度释义</button>
             </div>
           </template>
         </div>
@@ -632,7 +632,7 @@ export const readerTemplate = /* html */ `\
                @keydown.tab="trapReaderCommentFocus($event)">
         <div class="flex items-center justify-between">
           <h2 id="reader-comment-title" class="font-semibold text-base">编辑想法</h2>
-          <button type="button" aria-label="取消编辑" class="px-2 py-1 rounded hover:opacity-70" @click="closeReaderComment()"><span class="shrink-0" v-html="icon('x', { size: 14 })" aria-hidden="true"></span></button>
+          <button type="button" aria-label="取消编辑" class="px-2 py-1 rounded hover:opacity-70 inline-flex items-center justify-center" @click="closeReaderComment()"><span class="shrink-0" v-html="icon('x', { size: 14 })" aria-hidden="true"></span></button>
         </div>
         <textarea id="reader-comment-input" v-model="state.readerComment.draft" rows="6"
                   aria-label="想法内容" placeholder="写下你的想法…"

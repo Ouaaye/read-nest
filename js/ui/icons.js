@@ -95,6 +95,7 @@ const ICON_DEFS = Object.freeze({
  * @param {string} name 已注册图标名（见 ICON_DEFS）。
  * @param {{ size?: number }} [opts] 可选配置；size 为宽高像素数，默认 16，须为正有限数值。
  * @returns {string} 内联 SVG 标记串；固定描边线性风格，随 currentColor 着色。
+ *           SVG 自带 display:inline-block 与 vertical-align 基线回退，抵御 Tailwind preflight 的 svg{display:block}。
  * @sideEffects 无；纯函数，不访问 DOM、网络、存储或全局状态。
  * @throws {Error} 图标名未注册时抛出，避免静默渲染空内容。
  */
@@ -105,5 +106,5 @@ export function icon(name, opts = {}) {
   }
   const requestedSize = opts && typeof opts.size === 'number' ? opts.size : NaN;
   const size = Number.isFinite(requestedSize) && requestedSize > 0 ? requestedSize : 16;
-  return `<svg width="${size}" height="${size}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false" style="vertical-align:-0.125em">${body}</svg>`;
+  return `<svg width="${size}" height="${size}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false" style="display:inline-block;vertical-align:-0.125em">${body}</svg>`;
 }
