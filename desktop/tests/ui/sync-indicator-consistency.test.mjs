@@ -47,19 +47,24 @@ test('桌面提交回执：revision 前进才 ok，未前进不误报', async ()
         assert.equal(saved.state, 'ok');
         assert.equal(controller.viewModel.value.state, 'ok');
         assert.equal(controller.viewModel.value.tone, 'ready');
-        assert.equal(controller.viewModel.value.label, '已保存');
+        // R030/R043：桌面成功态常驻「已保存 HH:mm」（now 注入 NOW 保证同日短格式）。
+        const nowDate = new Date(NOW);
+        const hhmm = `${String(nowDate.getHours()).padStart(2, '0')}:${String(nowDate.getMinutes()).padStart(2, '0')}`;
+        assert.equal(controller.viewModel.value.label, `已保存 ${hhmm}`);
         assert.match(controller.viewModel.value.title, /最近写入本地成功/);
         assert.equal(controller.viewModel.value.updatedAt, NOW);
 
         const failing = controller.trackVaultCommit(async () => { throw new Error('commit-failed'); });
-        assert.equal(controller.viewModel.value.label, '保存中');
+        // R043 队列语义：已入队但尚未执行的提交显示「等待保存」，真正执行时才进入 WRITING。
+        assert.equal(controller.viewModel.value.label, '等待保存');
         const failed = await failing;
         assert.equal(failed.rejected, true);
         assert.equal(controller.viewModel.value.state, 'error');
         assert.equal(controller.viewModel.value.tone, 'error');
         assert.equal(JSON.stringify(controller.viewModel.value).includes('commit-failed'), false);
         await controller.trackVaultCommit(async () => ({ revision: 8 }));
-        assert.equal(controller.viewModel.value.state, 'error');
+        // R030/R043：revision 未前进（skipped）按最新派发序号收敛回绑定待命态，不残留 error 也不误报 ok。
+        assert.equal(controller.viewModel.value.state, 'idle');
         controller.stop();
     });
 });
@@ -79,7 +84,8 @@ test('持久化协调器跟踪实际命令，保留原始回执与异常', async
 
         const existing = { result: 'already-exists', revision: 99 };
         assert.equal(await coordinator.reportVaultCommit(async () => existing), existing);
-        assert.equal(coordinator.backupStatus.value.state, 'error');
+        // R030/R043：already-exists 映射为 skipped，按最新派发序号收敛回待命态（非 ok），原始回执仍原样返回。
+        assert.equal(coordinator.backupStatus.value.state, 'idle');
     });
 });
 

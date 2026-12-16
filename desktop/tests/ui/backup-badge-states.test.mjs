@@ -21,7 +21,8 @@ test('投影、focus 重查及三态隔离', async context => {
     });
     await controller.ready;
     const badge = () => controller.viewModel.value;
-    assert.equal(badge().label, '本地未绑定');
+    // R021 桌面桥统一用 DESKTOP_LABELS；R043 沿用桌面「未绑定」+ neutral（设置页徽标同源断言）。
+    assert.equal(badge().label, '未绑定');
     assert.equal(badge().tone, 'neutral');
     state = 'ready';
     books = [{ id: 'book' }];
@@ -29,7 +30,8 @@ test('投影、focus 重查及三态隔离', async context => {
     await refresh();
     assert.equal(badge().state, 'idle');
     await controller.track(Promise.reject(new Error('fixture')));
-    assert.equal(badge().label, '备份写入失败');
+    // R021/R043 桌面态失败文案为「保存失败」（网页态才是「备份写入失败」）。
+    assert.equal(badge().label, '保存失败');
     assert.equal(badge().tone, 'error');
     state = 'unbound';
     defaultView.dispatchEvent(new Event('focus'));

@@ -42,7 +42,10 @@ test('桌面导入投影与删除后不派发网页镜像，不冒报成功', as
     coordinator.onShelfChange();
     await drain();
     assert.equal(coordinator.backupStatus.value.state, 'idle');
-    assert.equal(coordinator.backupStatus.value.updatedAt, 0);
+    // R043：桌面 IDLE 以活动指针 committedAt 播种最近提交时间，updatedAt 反映该时间戳。
+    const committedAt = Date.parse(store.status().committedAt);
+    assert.ok(Number.isFinite(committedAt) && committedAt > 0);
+    assert.equal(coordinator.backupStatus.value.updatedAt, committedAt);
     assert.equal(adapter.lastError, null);
     assert.equal(await adapter.saveShelfIndex([]), false);
     assert.equal(adapter.lastError.code, 'unbound');
@@ -50,14 +53,20 @@ test('桌面导入投影与删除后不派发网页镜像，不冒报成功', as
     const controller = createBackupStatusController({ adapter });
     await controller.ready;
     const target = path.join(temp, 'synthetic-write');
-    const write = () => fs.promises.writeFile(target, 'fixture', { flag: 'wx' });
+    // R032：normalize 仅显式 true 判成功，undefined 不再视为落盘成功。
+    const write = async () => {
+        await fs.promises.writeFile(target, 'fixture', { flag: 'wx' });
+        return true;
+    };
     assert.equal((await controller.track(write)).state, 'ok');
     const failure = await controller.track(write);
     assert.equal(failure.error.code, 'EEXIST');
-    assert.equal(controller.viewModel.value.label, '备份写入失败');
+    // 桌面桥仍在场，控制器走 DESKTOP_LABELS（R021/R043 失败文案「保存失败」）。
+    assert.equal(controller.viewModel.value.label, '保存失败');
     assert.equal(JSON.stringify(controller.viewModel.value).includes(temp), false);
     fs.unlinkSync(target);
     assert.equal((await controller.track(write)).state, 'ok');
-    assert.equal(controller.viewModel.value.label, '本地已落盘');
+    // R030/R043：桌面成功态常驻「已保存 HH:mm」。
+    assert.match(controller.viewModel.value.label, /^已保存 \d{2}:\d{2}$/u);
     controller.stop();
 });
