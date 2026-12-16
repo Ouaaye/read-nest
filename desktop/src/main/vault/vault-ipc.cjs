@@ -310,20 +310,22 @@ function clearVaultBinding(appDataRoot) {
  * @returns {void}
  */
 function registerVaultIpcHandlers({ ipcMain, getMainWindow, services }) {
-    const { store, sourceRegistry, importFlow, coalescer, installRoots = [] } = services;
+    const { store, sourceRegistry, importFlow, coalescer, installRoots = [], bindingRecovery = { status: null } } = services;
     // 应用资料根在 Main 启动时已解析一次；这里只复用，避免二次解析与启动路径不一致。
     const appDataRoot = services.appDataRoot;
     if (typeof appDataRoot !== 'string' || !appDataRoot) {
         throw new Error('[ipc:vault] 缺少应用资料根，拒绝注册金库通道。');
     }
     const persistBinding = services.persistBinding || (() => ({ ok: false, message: 'binding-not-configured' }));
+    const readStatus = () => ({ ...store.status(), recovery: bindingRecovery.status });
 
     /**
      * @param {string} channel 通道名。
      * @param {Function} handler 处理函数。
+     * @param {Function} [wrap] 将处理结果转换为通道信封。
      * @returns {void}
      */
-    function handle(channel, handler) {
+    function handle(channel, handler, wrap = value => ({ ok: true, value })) {
         ipcMain.handle(channel, async (event, payload) => {
             const sender = assertTrustedSender(event, getMainWindow);
             if (!sender.ok) {
@@ -331,7 +333,7 @@ function registerVaultIpcHandlers({ ipcMain, getMainWindow, services }) {
                 return sender;
             }
             try {
-                return { ok: true, value: await handler(payload) };
+                return wrap(await handler(payload));
             } catch (error) {
                 // 只透传幂等分支需要的固定状态值。门面据此把重开结算为 no-op。
                 if (channel === VAULT_CHANNELS.CONFIRM_OPEN && isVaultError(error)
@@ -343,9 +345,12 @@ function registerVaultIpcHandlers({ ipcMain, getMainWindow, services }) {
         });
     }
 
-    handle(VAULT_CHANNELS.STATUS, () => store.status());
+    handle(VAULT_CHANNELS.STATUS, readStatus);
 
     handle(VAULT_CHANNELS.CHOOSE, async () => {
+        if (bindingRecovery.status?.state === 'pending') {
+            return { state: 'rejected', bound: false, code: 'vault-recovering', message: '金库恢复中，请稍后重试。' };
+        }
         const window = getMainWindow();
         if (!window || window.isDestroyed()) throw asVaultError('主窗口不可用。');
         const picked = await dialog.showOpenDialog(window, {
@@ -359,6 +364,7 @@ function registerVaultIpcHandlers({ ipcMain, getMainWindow, services }) {
         const bound = store.bind({ root: picked.filePaths[0], appDataRoot, installRoots });
         if (!bound.ok) return { state: 'rejected', bound: false, code: bound.code, message: bound.message };
         if (bound.value.state === 'fault') {
+            bindingRecovery.status = null;
             return { state: 'fault', bound: true, status: bound.value };
         }
         // 空目录/上次初始化中断：所有引用落盘后发布 revision 1 指针，随后才写机器绑定。
@@ -370,10 +376,14 @@ function registerVaultIpcHandlers({ ipcMain, getMainWindow, services }) {
         const status = { ...store.status(), alreadyInitialized: initialized.alreadyInitialized };
         // 绑定记录含本机金库根，只写机器配置；回给渲染进程的 status 不含任何绝对路径。
         persistBinding({ ...status, vaultRoot: store.vaultRoot() });
+        bindingRecovery.status = null;
         return { state: status.state, bound: true, status };
     });
 
     handle(VAULT_CHANNELS.CLOSE, () => {
+        if (bindingRecovery.status?.state === 'pending') {
+            return { released: 'vault-recovering', binding: { ok: false, removed: false, reason: 'vault-recovering' } };
+        }
         const released = store.close();
         // 只有锁真正释放（或本就没锁）才清除机器绑定：释放异常时保留磁盘绑定，
         // 避免「界面已解绑、磁盘仍绑定」与「锁没放掉却先删了绑定」两种半开状态叠加。
@@ -381,16 +391,24 @@ function registerVaultIpcHandlers({ ipcMain, getMainWindow, services }) {
             console.error(`[ipc:vault] 解绑时金库锁释放异常：${released}；机器绑定保持原样。`);
             return { released, binding: { ok: false, removed: false, reason: 'lock-release-failed' } };
         }
-        return { released, binding: clearVaultBinding(appDataRoot) };
+        const binding = clearVaultBinding(appDataRoot);
+        if (binding.ok) bindingRecovery.status = null;
+        return { released, binding };
     });
 
     handle(VAULT_CHANNELS.SHELF, () => {
         const manifest = store.readManifest();
+        const status = readStatus();
+        if (manifest) return { ok: true, value: { status, books: manifest.books.map(projectShelfEntry) } };
+
+        const { state, recovery, fault } = status;
+        const code = recovery?.code || fault?.code
+            || (recovery?.state === 'pending' ? 'vault-recovering' : VAULT_ERROR_CODES.VAULT_NOT_INITIALIZED);
         return {
-            status: store.status(),
-            books: manifest ? manifest.books.map(projectShelfEntry) : [],
+            ...failure(code, '金库书架尚未就绪。'),
+            status: { state, recovery, fault: fault ? { code: fault.code } : null },
         };
-    });
+    }, envelope => envelope);
 
     handle(VAULT_CHANNELS.SELECT_SOURCE, async () => {
         const window = getMainWindow();

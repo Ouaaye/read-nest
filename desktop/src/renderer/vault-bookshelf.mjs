@@ -71,10 +71,14 @@ async function readCoverDataUrl(vault, book) {
  * 读取金库书架快照。recordId 用于书架条目键，bookId 保留为内容指纹。
  * 有 coverObject 的条目并行取回封面字节并挂成 coverImage；单本失败只降级本本。
  * @param {Object} [vault] 桌面金库桥。
- * @returns {Promise<{status: Object, books: Object[]}>} 含 revision 的书架投影。
+ * @returns {Promise<{ok: boolean, status: Object, books: Object[], code?: string}>} 含 revision 的书架投影或未就绪状态。
  */
 export async function loadVaultBooks(vault = globalThis.readnestDesktop.vault) {
-    const { books, status } = unwrap(await vault.shelf());
+    const envelope = await vault.shelf();
+    if (envelope?.ok === false && envelope.status) {
+        return { ok: false, status: envelope.status, books: [], code: envelope.code };
+    }
+    const { books, status } = unwrap(envelope);
     const projected = books.map((book) => {
         const position = book.position && typeof book.position === 'object' && !Array.isArray(book.position)
             ? book.position
@@ -102,7 +106,85 @@ export async function loadVaultBooks(vault = globalThis.readnestDesktop.vault) {
         const coverImage = await readCoverDataUrl(vault, book);
         if (coverImage) book.coverImage = coverImage;
     }));
-    return { status, books: projected };
+    const ready = !['unbound', 'uninitialized', 'fault'].includes(status?.state);
+    return { ok: ready, status, books: projected };
+}
+
+/**
+ * 首屏读取书架。桥调用失败时提供可重试的状态，供页面继续挂载。
+ * @param {Object} [vault] 桌面金库桥。
+ * @returns {Promise<Object>} 书架投影或可展示的失败状态。
+ */
+export async function readVaultShelfForStartup(vault = globalThis.readnestDesktop.vault) {
+    try {
+        return await loadVaultBooks(vault);
+    } catch {
+        console.warn('[vault-bookshelf] 首屏书架请求失败。');
+        return { ok: false, status: { state: 'unavailable' }, books: [] };
+    }
+}
+
+/**
+ * 生成首屏安全提示。
+ * @param {Object} [projection] 书架调用结果，缺省表示首次请求尚未返回。
+ * @param {boolean} [exhausted] 首屏重试窗口是否已用完。
+ * @returns {string} 空串表示可展示书架正文。
+ */
+export function getVaultShelfMessage(projection, exhausted = false) {
+    if (!projection) return '正在读取金库…';
+    if (projection.ok) return '';
+    const { state, recovery } = projection.status;
+    if (recovery?.state === 'failed' || state === 'fault' || exhausted) {
+        return '金库恢复失败，请在设置中检查金库绑定。';
+    }
+    if (state === 'unbound' && !recovery) return '金库未绑定，请在设置中绑定金库。';
+    return '金库恢复中…';
+}
+
+/**
+ * 在首屏挂载后轮询恢复中的投影，成功后一次替换书单。
+ * @param {Object|Promise<Object>} initial 初次调用结果或在途请求。
+ * @param {{value: string}} message 首屏提示引用。
+ * @param {{books: Object[]}} shelf 书架控制器；其他入口更新后本轮放弃接管。
+ * @param {{read?: Function, wait?: Function}} [options] 可注入 IPC 读取与计时器。
+ * @returns {Promise<void>} 成功、明确失败或重试窗口用尽后兑现。
+ */
+export async function recoverVaultShelf(initial, message, shelf, {
+    read = readVaultShelfForStartup,
+    wait = ms => new Promise(resolve => setTimeout(resolve, ms)),
+} = {}) {
+    const initialBooks = shelf.books;
+    let projection = await initial;
+    if (shelf.books !== initialBooks) return;
+    if (projection.ok) shelf.books = projection.books;
+    message.value = getVaultShelfMessage(projection);
+    if (!shouldRetryShelf(projection)) return;
+    for (const delay of [500, 1000, 2000, 4000, 8000, 16000, 32000, 32000]) {
+        await wait(delay);
+        if (shelf.books !== initialBooks) return;
+        projection = await read();
+        if (shelf.books !== initialBooks) return;
+        if (projection.ok) shelf.books = projection.books;
+        message.value = getVaultShelfMessage(projection);
+        if (!shouldRetryShelf(projection)) return;
+    }
+    message.value = getVaultShelfMessage(projection, true);
+}
+
+function shouldRetryShelf({ ok, status }) {
+    return !ok && status.recovery?.state !== 'failed'
+        && (status.recovery?.state === 'pending' || ['uninitialized', 'unavailable'].includes(status.state));
+}
+
+/**
+ * 在桌面首屏未就绪期间用实时提示替换书架正文，保留头部设置入口。
+ * @param {string} template 应用原始模板。
+ * @returns {string} 带书架恢复分支的桌面模板。
+ */
+export function withVaultShelfStatus(template) {
+    const shelfBody = '<main class="max-w-7xl mx-auto px-6 py-6 space-y-6">';
+    const status = '<p v-if="vaultShelfMessage" role="status" class="text-center py-16">{{ vaultShelfMessage }}</p>';
+    return template.replace(shelfBody, `${status}\n    ${shelfBody.replace('<main ', '<main v-else ')}`);
 }
 
 /**

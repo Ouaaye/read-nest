@@ -26,14 +26,13 @@ function makeController() {
     return createBackupStatusController({ adapter: null, state: { settings: { vaultBound: false } } });
 }
 
-test('顶栏胶囊：桌面桥已绑定显示待命，未绑定显示未绑定', async (t) => {
-    // 桌面桥在场时文案取 DESKTOP_LABELS（R021 K3 修法契约①：未绑定/等待保存/保存中/已保存/保存失败；
-    // ④ 三处呈现允许文案差异，色语义必须一致），网页线才用 LABELS 的「本地待命 / 本地未绑定」。
+test('顶栏胶囊：桌面桥已绑定且无提交时间种子时显示金库已就绪，未绑定显示未绑定', async (t) => {
+    // R043：桌面金库空闲且无排队提交时，有种子显示已保存时间，无种子显示金库已就绪。
     withDesktop(t, { vault: { status: async () => ok({ state: 'ready', revision: 3 }) } });
     const bound = makeController();
     await bound.ready;
     assert.equal(bound.viewModel.value.state, 'idle');
-    assert.equal(bound.viewModel.value.label, '等待保存');
+    assert.equal(bound.viewModel.value.label, '金库已就绪');
 
     globalThis.readnestDesktop = { vault: { status: async () => ok({ state: 'unbound', bound: false }) } };
     const unbound = makeController();

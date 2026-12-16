@@ -90,6 +90,7 @@ function createVaultStore({
             vaultId,
             revision,
             manifestSha256,
+            committedAt: pointer?.committedAt ?? null,
             readOnly: Boolean(fault) || halted,
             fault,
         };
@@ -268,7 +269,10 @@ function createVaultStore({
             }
         } catch (error) {
             const code = isVaultError(error) ? error.code : VAULT_ERROR_CODES.VAULT_FAULT;
-            enterFault(code, isVaultError(error) ? (error.detail || {}) : { reason: error?.message || String(error) });
+            enterFault(code, isVaultError(error) ? (error.detail || {}) : {
+                fsCode: error?.code || null,
+                reason: error?.message || String(error),
+            });
         }
         return {
             ok: true,

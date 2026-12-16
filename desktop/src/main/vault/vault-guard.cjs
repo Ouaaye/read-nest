@@ -150,30 +150,39 @@ function countFilesUnder(fs, dir) {
 /**
  * 查询 Windows 实际承载目录的卷。启动失败、超时等异常由准入调用方统一拒绝。
  * @param {string} realRoot 已解析的目录绝对路径。
+ * @param {Function} [runVolumeQuery] PowerShell 查询执行器，可注入桩。
  * @returns {boolean} 仅在系统明确确认是固定 NTFS 卷时为 true。
  */
-function isWindowsLocalNtfs(realRoot) {
+function isWindowsLocalNtfs(realRoot, runVolumeQuery = execFileSync) {
     const systemRoot = process.env.SystemRoot;
     if (!systemRoot || !/^[A-Za-z]:\\/.test(systemRoot)) return false;
     const powershell = path.join(systemRoot, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
-    const output = execFileSync(powershell, ['-NoProfile', '-NonInteractive', '-Command', WINDOWS_VOLUME_QUERY], {
+    const options = {
         env: { ...process.env, READNEST_VAULT_PROBE_ROOT: realRoot },
         encoding: 'utf8',
         windowsHide: true,
-        timeout: 5000,
+        timeout: 15000,
         maxBuffer: 16 * 1024,
         stdio: ['ignore', 'pipe', 'pipe'],
-    });
+    };
+    const query = () => runVolumeQuery(powershell, ['-NoProfile', '-NonInteractive', '-Command', WINDOWS_VOLUME_QUERY], options);
+    let output;
+    try {
+        output = query();
+    } catch (error) {
+        if (error?.code !== 'ETIMEDOUT') throw error;
+        output = query();
+    }
     return output.trim() === 'local-ntfs';
 }
 
 /**
  * 判定候选目录是否可作为金库根。
  * @param {string} root 候选目录绝对路径。
- * @param {{fs?: Object, appDataRoot?: string, installRoots?: string[]}} [options] 依赖与需要避开的应用目录。
+ * @param {{fs?: Object, appDataRoot?: string, installRoots?: string[], runVolumeQuery?: Function}} [options] 依赖与需要避开的应用目录；卷查询可注入桩。
  * @returns {{ok: true, state: string, root: string}|{ok: false, code: string, message: string, detail: Object}} 准入结果。
  */
-function inspectVaultCandidate(root, { fs = nodeFs, appDataRoot, installRoots = [] } = {}) {
+function inspectVaultCandidate(root, { fs = nodeFs, appDataRoot, installRoots = [], runVolumeQuery } = {}) {
     if (!isNonEmptyString(root) || !path.isAbsolute(root)) {
         return reject(VAULT_ERROR_CODES.INVALID_ARGUMENT, '金库目录必须是绝对路径。', { root });
     }
@@ -230,7 +239,7 @@ function inspectVaultCandidate(root, { fs = nodeFs, appDataRoot, installRoots = 
     let volumeConfirmed;
     try {
         if (process.platform === 'win32') {
-            volumeConfirmed = isWindowsLocalNtfs(realRoot);
+            volumeConfirmed = isWindowsLocalNtfs(realRoot, runVolumeQuery);
         } else {
             fsType = fs.statfsSync(realRoot).type;
             volumeConfirmed = fsType === NTFS_FS_TYPE;
@@ -239,6 +248,7 @@ function inspectVaultCandidate(root, { fs = nodeFs, appDataRoot, installRoots = 
         return reject(VAULT_ERROR_CODES.LAYOUT_REJECTED_UNSUPPORTED_VOLUME, '无法确认卷类型，拒绝在未确认的卷上建立金库。', {
             root: realRoot,
             fsCode: error?.code || null,
+            probeExitStatus: Number.isInteger(error?.status) ? error.status : null,
         });
     }
     if (NETWORK_FS_TYPES.includes(fsType)) {

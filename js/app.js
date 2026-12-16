@@ -208,16 +208,16 @@ export async function bootstrap() {
     style.textContent = APP_STYLE;
     document.head.appendChild(style);
   }
-
   await db.open();
   try {
     hydrateSensitiveSettingsFromIndexedDb(await db.getAllSettings());
   } catch (error) {
     console.warn('[settings] IndexedDB 配置快照回填跳过', error);
   }
-  const storedBooks = globalThis.readnestDesktop ? (await (await import('/vault-bookshelf.mjs')).loadVaultBooks()).books : await db.getAllBooks();
-
-  // ── 偏好 ──
+  const desktopShelf = globalThis.readnestDesktop?.vault ? await import('/vault-bookshelf.mjs') : null;
+  const firstShelf = desktopShelf?.readVaultShelfForStartup();
+  const storedBooks = desktopShelf ? [] : await db.getAllBooks();
+  const vaultShelfMessage = ref(desktopShelf?.getVaultShelfMessage() ?? '');
   const settingsState = createSettingsState();
   mirrorSensitiveSettingsToIndexedDb(db).catch((error) => {
     console.warn('[settings] 初始配置快照写入跳过', error);
@@ -439,11 +439,11 @@ export async function bootstrap() {
     sort: prefs.sort,
     onChange: () => persistenceCoordinator.onShelfChange(),
   }));
-  // 动作控制器与既有 BookshelfController 共享同一 Set，避免两套选择状态漂移。
   state.selectedBookIds = shelf.selectedBookIds;
-  if (globalThis.readnestDesktop) state.getShelfProjection = () => shelf.books;
-
-  // ── 模板引用 ──
+  if (desktopShelf) {
+    state.getShelfProjection = () => shelf.books;
+    watch(state.getShelfProjection, () => { vaultShelfMessage.value = ''; });
+  }
   const readerShell = ref(null);
   const readerHost = ref(null);
   const leftPane = ref(null);
@@ -765,10 +765,8 @@ export async function bootstrap() {
   });
   watch(() => [state.readerTheme, state.fontSize, state.fontFamily, state.lineHeight, state.maxColumnCount], () => readerActions?.handleLayoutChange());
 
-  // ───────────── Vue 应用 ─────────────
-
   const app = createApp({
-    template: resolveLauncherSettingsTemplate(APP_TEMPLATE),
+    template: resolveLauncherSettingsTemplate(desktopShelf?.withVaultShelfStatus(APP_TEMPLATE) ?? APP_TEMPLATE),
     setup() {
       readerSessionController = createReaderSessionRuntime({
         state, db, lifecycleManager, persistence: persistenceCoordinator,
@@ -810,16 +808,18 @@ export async function bootstrap() {
         () => autoHideController.syncSuspension(),
         { flush: 'post' },
       );
-      onMounted(() => lifecycleRuntime.mount());
+      onMounted(() => {
+        lifecycleRuntime.mount();
+        void desktopShelf?.recoverVaultShelf(firstShelf, vaultShelfMessage, shelf);
+      });
       onBeforeUnmount(() => {
         lifecycleRuntime.unmount();
         document.documentElement?.classList.remove('wr-mobile-drawer-lock');
         document.body?.classList.remove('wr-mobile-drawer-lock');
       });
-
       return {
         state, ...persistenceCoordinator, ...dictController, ...aiChatController, ...readerNotesController, headerProgress, ...readerLayout, ...readerActions, ...bookshelfActions, ...bookshelfMetrics, shelf, entries, stats, allTags, openFolder, sortedNotes,
-        BOARDS,
+        BOARDS, vaultShelfMessage,
         formatMinutes, formatReadingDuration, formatNoteTimestamp, coverStyle, medalClass, chapterLabel, noteCount, isWish, icon,
         readerShell, readerHost, leftPane, rightPane, leftHandle, rightHandle, heatmapHost, fileInput, backupFileInput, settingsModal, aiMessagesHost, aiInputHost,
         READER_THEMES, FONT_FAMILY_OPTIONS, REASONING_EFFORT_OPTIONS,

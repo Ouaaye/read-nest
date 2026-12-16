@@ -29,7 +29,7 @@ const LABELS = Object.freeze({
 
 const DESKTOP_LABELS = Object.freeze({
     [BACKUP_STATES.UNBOUND]: '未绑定',
-    [BACKUP_STATES.IDLE]: '等待保存',
+    [BACKUP_STATES.IDLE]: '金库已就绪',
     [BACKUP_STATES.WRITING]: '保存中',
     [BACKUP_STATES.OK]: '已保存',
     [BACKUP_STATES.ERROR]: '保存失败',
@@ -120,6 +120,7 @@ export function createBackupStatusController(options = {}) {
     const status = createRef(BACKUP_STATES.UNBOUND);
     const bound = createRef(false);
     const lastSuccessAt = createRef(0);
+    const pending = new Set();
     const viewModel = createRef(buildViewModel(BACKUP_STATES.UNBOUND, 0));
 
     let sequence = 0;
@@ -127,11 +128,10 @@ export function createBackupStatusController(options = {}) {
     let vaultId = null;
     // 桌面金库最近一次已知 revision；只有真正前进的提交才能宣布「已保存」。
     let lastVaultRevision = 0;
-    const pending = new Set();
     const outcomes = new Map();
 
     /**
-     * 构造安全视图模型；标题只在 ok 状态携带本地成功时间。
+     * 构造安全视图模型；桌面空闲时也可展示最近已提交时间。
      *
      * @param {string} stateValue 当前状态。
      * @param {number} timestamp 最近成功时间。
@@ -139,20 +139,21 @@ export function createBackupStatusController(options = {}) {
      */
     function buildViewModel(stateValue, timestamp) {
         const time = stateValue === BACKUP_STATES.OK ? formatBackupTime(timestamp) : '';
-        const desktopTime = usesDesktopVault
+        const waiting = usesDesktopVault && stateValue === BACKUP_STATES.IDLE && pending.size > 0;
+        const desktopTime = usesDesktopVault && !waiting
             && (stateValue === BACKUP_STATES.IDLE || stateValue === BACKUP_STATES.OK)
             ? formatDesktopBackupTime(timestamp, Number(now())) : '';
-        const desktopLabel = desktopTime ? `已保存 ${desktopTime}` : DESKTOP_LABELS[stateValue];
+        const desktopLabel = waiting ? '等待保存' : desktopTime ? `已保存 ${desktopTime}` : DESKTOP_LABELS[stateValue];
         const title = stateValue === BACKUP_STATES.OK && time
             ? `最近写入本地成功：${time}`
-            : usesDesktopVault ? `本地保存 · ${DESKTOP_LABELS[stateValue]}` : TITLES[stateValue];
+            : usesDesktopVault ? `本地保存 · ${desktopLabel}` : TITLES[stateValue];
         return {
             state: stateValue,
             label: usesDesktopVault ? desktopLabel : LABELS[stateValue],
             title,
             tone: TONES[stateValue] || TONES[BACKUP_STATES.UNBOUND],
             busy: stateValue === BACKUP_STATES.WRITING,
-            updatedAt: stateValue === BACKUP_STATES.OK ? timestamp : 0,
+            updatedAt: stateValue === BACKUP_STATES.OK || desktopTime ? timestamp : 0,
         };
     }
 
@@ -206,8 +207,13 @@ export function createBackupStatusController(options = {}) {
             outcomes.clear();
             if (pending.size === 0) setStatus(hasHandle ? BACKUP_STATES.IDLE : BACKUP_STATES.UNBOUND);
         }
-        if (handle && typeof handle === 'object' && Number.isSafeInteger(handle.revision) && pending.size === 0) {
-            lastVaultRevision = Math.max(lastVaultRevision, handle.revision);
+        if (usesDesktopVault && Number.isSafeInteger(handle?.revision)
+            && handle.revision >= lastVaultRevision && pending.size === 0) {
+            lastVaultRevision = handle.revision;
+            const committedAt = Date.parse(handle.committedAt);
+            if (Number.isFinite(committedAt) && committedAt > 0) {
+                lastSuccessAt.value = Math.max(lastSuccessAt.value, committedAt);
+            }
         }
         const wasBound = bound.value;
         bound.value = hasHandle;
@@ -268,8 +274,14 @@ export function createBackupStatusController(options = {}) {
         const trackedVaultId = vaultId;
         resolutionToken += 1;
         pending.add(id);
-        setStatus(BACKUP_STATES.WRITING);
-        const run = Promise.resolve().then(() => (typeof task === 'function' ? task() : task));
+        const queued = typeof task === 'function';
+        if (queued && pending.size === 1) setStatus(BACKUP_STATES.IDLE);
+        else if (!queued) setStatus(BACKUP_STATES.WRITING);
+        const run = Promise.resolve().then(() => {
+            if (!queued) return task;
+            setStatus(BACKUP_STATES.WRITING);
+            return task();
+        });
         return run.then(
             value => settleVault(id, trackedVaultId === vaultId ? value : null),
             error => trackedVaultId === vaultId

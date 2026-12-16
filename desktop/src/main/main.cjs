@@ -270,49 +270,83 @@ async function openBridgeWishInRenderer(ticket) {
     return window.webContents.executeJavaScript(`globalThis.__READNEST_BRIDGE_WISH__(${payload})`);
 }
 
+const TRANSIENT_BINDING_IO = new Set(['ETIMEDOUT', 'EBUSY', 'EAGAIN', 'EIO', 'EMFILE', 'ENFILE']);
+
 /**
- * 启动时按机器配置恢复金库绑定：只做核验与只读故障识别，失败不静默重建。
- * 路径被替换成另一个金库（vaultId 不符）时释放锁并保持未绑定，把决定权留给用户。
- * @returns {{ok: boolean, state?: string, code?: string, reason?: string}} 恢复结果。
+ * 核验机器配置中的金库绑定，通过 IPC 状态报告恢复进度与稳定错误码。
+ * 卷查询执行失败、锁占用和已知瞬时 I/O 可重试；明确的准入拒绝和完整性故障保持 fail-closed。
+ * @param {{status: Object|null}} recovery 主进程内恢复状态，由 IPC 读取。
+ * @returns {Promise<void>} 恢复收敛或退出开始后兑现。
  */
-function restoreVaultBinding() {
+async function restoreVaultBinding(recovery) {
+    function fail(code) {
+        recovery.status = { state: 'failed', code };
+        console.error(`[desktop] 恢复金库绑定失败：${code}`);
+    }
+
     const config = readMachineConfig(appDataRoot);
     if (!config.ok) {
-        if (config.reason !== 'missing') {
-            console.error('[desktop] 机器配置不可用，跳过金库恢复绑定：' + config.reason);
-        }
-        return { ok: false, reason: config.reason };
+        if (config.reason !== 'missing') fail('binding-config-unavailable');
+        return;
     }
     const saved = config.value.vault;
-    if (!saved || typeof saved.root !== 'string' || !saved.root) return { ok: false, reason: 'no-binding' };
+    if (!saved) return;
+    if (typeof saved.root !== 'string' || !saved.root) {
+        fail('binding-config-invalid');
+        return;
+    }
 
-    const bound = vaultStore.bind({ root: saved.root, appDataRoot, installRoots: [DESKTOP_ROOT, appDataRoot] });
-    if (!bound.ok) {
-        console.error('[desktop] 恢复金库绑定被拒绝：' + bound.code + ' ' + bound.message);
-        return { ok: false, code: bound.code, reason: bound.message };
-    }
-    if (saved.vaultId && bound.value.vaultId && saved.vaultId !== bound.value.vaultId) {
-        console.error('[desktop] 该路径上的金库标识与绑定记录不符，已释放锁并保持未绑定。');
-        vaultStore.close();
-        return { ok: false, code: 'binding-vault-mismatch', reason: 'vault-id-mismatch' };
-    }
-    if (bound.value.state === 'uninitialized') {
-        // 上次初始化在指针落位前中断；启动时补完 revision 1，而不是带着半成品继续跑。
-        return vaultStore.initialize()
-            .then(() => ({ ok: true, state: 'ready' }))
-            .catch((error) => {
-                console.error('[desktop] 恢复绑定时初始化失败：' + (error?.code || error?.message || error));
+    recovery.status = { state: 'pending' };
+    const delays = [250, 750, 1500];
+    for (const [index, delay] of delays.entries()) {
+        await new Promise(resolve => setTimeout(resolve, delay));
+        if (shutdownComplete) return;
+
+        let result;
+        try {
+            result = vaultStore.bind({ root: saved.root, appDataRoot, installRoots: [DESKTOP_ROOT, appDataRoot] });
+        } catch (error) {
+            result = { ok: false, code: 'binding-restore-error', detail: { fsCode: error?.code } };
+        }
+        if (result.ok && result.value.state !== 'fault') {
+            if (saved.vaultId && saved.vaultId !== result.value.vaultId) {
                 vaultStore.close();
-                return { ok: false, code: error?.code || 'init-failed', reason: error?.message };
-            });
+                fail('binding-vault-mismatch');
+                return;
+            }
+            if (result.value.state === 'uninitialized') {
+                try {
+                    await vaultStore.initialize();
+                } catch {
+                    vaultStore.close();
+                    fail('binding-init-failed');
+                    return;
+                }
+            }
+            recovery.status = null;
+            console.log(`[desktop] 已恢复金库绑定，revision=${vaultStore.currentRevision()}`);
+            return;
+        }
+
+        const fault = result.ok ? result.value.fault : result;
+        const code = fault?.code || 'vault-fault';
+        const detail = fault?.detail;
+        const canRetry = TRANSIENT_BINDING_IO.has(detail?.fsCode)
+            || (code === 'vault-locked' && !detail?.ownerRoot)
+            || (code === 'layout-rejected-unsupported-volume' && detail?.probeExitStatus === 1);
+        if (!canRetry || index === delays.length - 1) {
+            fail(code);
+            return;
+        }
+        if (result.ok) {
+            const released = vaultStore.close();
+            if (released !== 'released' && released !== 'not-locked') {
+                fail('binding-lock-release-failed');
+                return;
+            }
+        }
+        console.warn(`[desktop] 金库恢复将重试，第 ${index + 1} 次尝试失败：${code}`);
     }
-    if (bound.value.state === 'fault') {
-        // 指针/清单/引用核验失败：保持只读故障态，写路径一律拒绝，等用户决定用哪个版本。
-        console.error('[desktop] 金库进入只读故障态：' + JSON.stringify(bound.value.fault));
-        return { ok: true, state: 'fault' };
-    }
-    console.log('[desktop] 已恢复金库绑定，revision=' + bound.value.revision);
-    return { ok: true, state: bound.value.state };
 }
 
 /**
@@ -353,12 +387,14 @@ async function startDesktopShell() {
     registerAppSchemeHandler({ protocol, repoRoot: REPO_ROOT, desktopRoot: DESKTOP_ROOT });
     applySessionSecurityPolicy(session.defaultSession);
     registerIpcHandlers({ ipcMain, getMainWindow: () => mainWindow, memoryStore, getRuntimeInfo });
+    const bindingRecovery = { status: null };
     registerVaultIpcHandlers({
         ipcMain,
         getMainWindow: () => mainWindow,
         services: {
             appDataRoot,
             store: vaultStore,
+            bindingRecovery,
             sourceRegistry,
             importFlow,
             coalescer: progressCoalescer,
@@ -446,14 +482,13 @@ async function startDesktopShell() {
         services: { launcher: launcherFlow },
     });
 
-    // 绑定要在窗口可用之前恢复：渲染侧第一次取状态时就应看到已核验的金库（或明确的只读故障）。
-    await Promise.resolve(restoreVaultBinding());
-
     mainWindow = createMainWindow();
     mainWindow.on('closed', () => {
         mainWindow = null;
     });
-    await mainWindow.loadURL(ENTRY_URL);
+    const recovery = restoreVaultBinding(bindingRecovery);
+    await Promise.all([mainWindow.loadURL(ENTRY_URL), recovery]);
+    if (shutdownComplete) return;
     bridgeWakeController = createBridgeWakeController({ mailbox: bridgeMailbox, runner: bridgeRunner });
     // 冷启动加载入口后补扫信箱；需要渲染的动作各自等待宿主就绪。
     if (bridgeWakePending) {

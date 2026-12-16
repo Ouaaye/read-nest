@@ -47,6 +47,7 @@ export const APP_STYLE = /* css */ `
 .reader-shell > header[data-reader-chrome] > div:first-child .wr-reader-book-title {
   flex: 1 1 auto;
   min-width: 0;
+  max-width: min(46ch, 42%);
 }
 @media (prefers-reduced-motion: reduce) {
   .reader-shell > header[data-reader-chrome] {
