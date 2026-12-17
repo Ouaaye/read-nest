@@ -33,7 +33,8 @@ function makeDir(t, prefix) {
     return dir;
 }
 
-test('跨块复制：目标字节数、逐字节内容与摘要必须与源完全一致', (t) => {
+// R052 契约随动
+test('跨块复制：目标字节数、逐字节内容与摘要必须与源完全一致', async (t) => {
     const dir = makeDir(t, 'readnest-r015-copy-');
     const sourcePath = path.join(dir, 'source.bin');
     const stagedPath = path.join(dir, 'staged.bin');
@@ -41,7 +42,7 @@ test('跨块复制：目标字节数、逐字节内容与摘要必须与源完�
     fs.writeFileSync(sourcePath, source);
 
     const vaultFs = createVaultFs();
-    const result = vaultFs.copySourceToStaging({
+    const result = await vaultFs.copySourceToStaging({
         sourcePath,
         stagedPath,
         expectedSha256: sha256(source),
@@ -56,7 +57,8 @@ test('跨块复制：目标字节数、逐字节内容与摘要必须与源完�
     assert.equal(staged[CHUNK_BYTES], source[CHUNK_BYTES]);
 });
 
-test('短写循环：每次 writeSync 只落一部分时仍按文件位置连续追加', (t) => {
+// R052 契约随动
+test('短写循环：每次句柄 write 只落一部分时仍按文件位置连续追加', async (t) => {
     const dir = makeDir(t, 'readnest-r015-short-');
     const sourcePath = path.join(dir, 'source.bin');
     const stagedPath = path.join(dir, 'staged.bin');
@@ -64,12 +66,23 @@ test('短写循环：每次 writeSync 只落一部分时仍按文件位置连续
     fs.writeFileSync(sourcePath, source);
 
     const MAX_WRITE = 4096;
-    const facade = Object.create(fs);
-    facade.writeSync = (handle, buffer, offset, length, position) => (
-        fs.writeSync(handle, buffer, offset, Math.min(length, MAX_WRITE), position)
-    );
+    const facade = {
+        ...fs,
+        promises: {
+            async open(target, flags) {
+                const handle = await fs.promises.open(target, flags);
+                if (flags === 'wx') {
+                    const write = handle.write.bind(handle);
+                    handle.write = (buffer, offset, length, position) => (
+                        write(buffer, offset, Math.min(length, MAX_WRITE), position)
+                    );
+                }
+                return handle;
+            },
+        },
+    };
     const vaultFs = createVaultFs({ fs: facade });
-    const result = vaultFs.copySourceToStaging({
+    const result = await vaultFs.copySourceToStaging({
         sourcePath,
         stagedPath,
         expectedSha256: sha256(source),

@@ -155,6 +155,7 @@ ${BOOKSHELF_LAUNCHER_SECTION}        <button class="wr-shelf-btn px-3 py-1.5 rou
               <!-- 微缩书封 -->
               <div
                 class="w-[26px] h-10 md:w-[30px] md:h-11 rounded book-spine-mini shrink-0 flex items-center justify-center p-0.5 text-center bg-blue-900/60 border border-white/10 overflow-hidden"
+                v-bind="currentStaleBook.book.vaultCoverHooks?.(currentStaleBook.book)"
                 :style="currentStaleBook.book.coverImage ? { backgroundImage: 'url(' + currentStaleBook.book.coverImage + ')', backgroundSize: 'cover' } : {}">
                 <span v-if="!currentStaleBook.book.coverImage" class="text-[8px] font-bold text-white/80 leading-tight line-clamp-2">
                   {{ currentStaleBook.book.title?.slice(0, 4) }}
@@ -312,7 +313,7 @@ ${BOOKSHELF_LAUNCHER_SECTION}        <button class="wr-shelf-btn px-3 py-1.5 rou
             <div class="wr-shelf-acrylic relative aspect-[3/4] rounded-xl overflow-hidden p-3 transition-transform duration-300 group-hover:-translate-y-1"
                  style="color:var(--shelf-text-primary)">
               <div class="wr-shelf-acrylic-inner grid grid-cols-2 gap-1.5 mt-8 p-2 rounded-lg">
-                <div v-for="fb in e.books.slice(0,4)" :key="fb.id" class="relative aspect-[3/4] rounded overflow-hidden text-[9px] font-bold flex items-end p-1">
+                <div v-for="fb in e.books.slice(0,4)" :key="fb.id" v-bind="fb.vaultCoverHooks?.(fb)" class="relative aspect-[3/4] rounded overflow-hidden text-[9px] font-bold flex items-end p-1">
                   <img v-if="fb.coverImage" :src="fb.coverImage" class="absolute inset-0 w-full h-full object-cover opacity-80"><span class="relative truncate">{{ fb.title.slice(0,4) }}</span>
                 </div>
               </div><div class="absolute bottom-3 left-3 right-3"><div class="font-bold truncate"><span class="shrink-0" v-html="icon('folder', { size: 14 })" aria-hidden="true"></span> {{ e.folder.name }}</div><div class="text-[11px]" style="color:var(--shelf-text-secondary)">共 {{ e.books.length }} 本</div></div>
@@ -333,7 +334,7 @@ ${BOOKSHELF_LAUNCHER_SECTION}        <button class="wr-shelf-btn px-3 py-1.5 rou
                @dragleave="onBookDragLeave(e.book, $event)"
                @drop.prevent.stop="dropBookOnBook(e.book, $event)"
                @click="onCardClick(e.book)">
-            <div class="book-cover wr-shelf-cover relative aspect-[3/4] rounded-xl overflow-hidden mb-2.5 text-white" :style="coverStyle(e.book)">
+            <div class="book-cover wr-shelf-cover relative aspect-[3/4] rounded-xl overflow-hidden mb-2.5 text-white" v-bind="e.book.vaultCoverHooks?.(e.book)" :style="coverStyle(e.book)">
               <img v-if="e.book.coverImage" :src="e.book.coverImage" :alt="e.book.title" class="w-full h-full object-cover" loading="lazy">
               <div v-else class="h-full p-4 flex flex-col justify-end">
                 <div class="text-sm font-bold leading-snug line-clamp-3">{{ e.book.title }}</div>
@@ -397,7 +398,7 @@ ${BOOKSHELF_LAUNCHER_SECTION}        <button class="wr-shelf-btn px-3 py-1.5 rou
                  style="grid-template-columns:2.5rem minmax(0,1.3fr) repeat(3,minmax(0,1fr));background:var(--shelf-bg-card)"
                  :style="{borderColor: state.selectedBookIds.has(r.book.id) ? 'var(--shelf-accent)' : 'var(--shelf-border-color)', opacity: r.book.isPlaceholder ? 0.7 : 1}"
                  @click="onCardClick(r.book)">
-              <div class="book-spine-effect relative w-10 h-14 rounded overflow-hidden" :style="r.book.coverImage ? {} : coverStyle(r.book)">
+              <div class="book-spine-effect relative w-10 h-14 rounded overflow-hidden" v-bind="r.book.vaultCoverHooks?.(r.book)" :style="r.book.coverImage ? {} : coverStyle(r.book)">
               <!-- 1. 只要有真实封面图，就渲染图片撑满并自适应裁剪 -->
   <img v-if="r.book.coverImage" :src="r.book.coverImage" :alt="r.book.title" class="w-full h-full object-cover" loading="lazy">
                 <span v-if="r.book.isPinned" class="absolute -top-1.5 -left-1.5 z-20 text-xs inline-flex" v-html="icon('pin', { size: 14 })" aria-hidden="true"></span>
@@ -619,7 +620,7 @@ ${BOOKSHELF_LAUNCHER_SECTION}        <button class="wr-shelf-btn px-3 py-1.5 rou
       <section role="dialog" aria-modal="true" aria-label="已读完收纳文件夹" class="wr-shelf-panel wr-shelf-rim w-full max-w-3xl p-5 rounded-2xl space-y-3">
         <div class="flex items-center justify-between border-b pb-2"><h3 class="text-sm font-bold inline-flex items-center gap-1"><span class="shrink-0" v-html="icon('folder', { size: 14 })" aria-hidden="true"></span> 已读完收纳文件夹 ({{ finishedBooks.length }} 本)</h3><button @click="closeArchiveDrawer" class="text-xs inline-flex items-center gap-1">关闭<span class="shrink-0" v-html="icon('x', { size: 12 })" aria-hidden="true"></span></button></div>
         <div class="grid grid-cols-2 sm:grid-cols-4 gap-3 max-h-80 overflow-y-auto">
-          <button v-for="book in finishedBooks" :key="book.id" class="p-2.5 rounded-xl border text-left transition-colors hover:opacity-90" style="background:var(--shelf-bg-elevated);border-color:var(--shelf-border-color)" @click="closeArchiveDrawer(); onCardClick(book)">
+          <button v-for="book in finishedBooks" :key="book.id" v-bind="book.vaultCoverHooks?.(book)" class="p-2.5 rounded-xl border text-left transition-colors hover:opacity-90" style="background:var(--shelf-bg-elevated);border-color:var(--shelf-border-color)" @click="closeArchiveDrawer(); onCardClick(book)">
             <img v-if="book.coverImage" :src="book.coverImage" :alt="book.title" class="w-full aspect-[3/4] object-cover rounded-lg mb-2 wr-shelf-cover" loading="lazy">
             <div class="text-xs font-bold truncate">{{ book.title }}</div><div class="text-[10px] mt-1 inline-flex items-center gap-1" style="color:var(--shelf-text-secondary)"><span class="shrink-0" v-html="icon('clock', { size: 12 })" aria-hidden="true"></span>{{ formatMinutes(book.readMinutes) }} · {{ noteCount(book) }} 条笔记</div>
           </button>
@@ -637,7 +638,7 @@ ${BOOKSHELF_LAUNCHER_SECTION}        <button class="wr-shelf-btn px-3 py-1.5 rou
         </div>
         <div class="grid gap-3" style="grid-template-columns:repeat(auto-fill,minmax(140px,1fr))">
           <div v-for="b in openFolder.books" :key="b.id" class="rounded-lg border p-2 cursor-pointer" style="border-color:var(--shelf-border-color)" @click="closeFolderView(); onCardClick(b)">
-            <div class="relative aspect-[3/4] rounded overflow-hidden book-card-shadow" :style="b.coverImage ? {} : coverStyle(b)"><img v-if="b.coverImage" :src="b.coverImage" class="w-full h-full object-cover"><span class="absolute bottom-1 left-1 right-1 text-[10px] text-white font-bold truncate">{{ b.title }}</span><span class="absolute top-1 right-1 text-[9px] bg-black/50 text-white rounded px-1">{{ b.progress || 0 }}%</span></div><button class="text-xs mt-1 wr-shelf-accent inline-flex items-center gap-1.5" @click.stop="removeFromFolder([b.id])"><span class="shrink-0" v-html="icon('upload', { size: 12 })" aria-hidden="true"></span> 移出文件夹</button>
+            <div class="relative aspect-[3/4] rounded overflow-hidden book-card-shadow" v-bind="b.vaultCoverHooks?.(b)" :style="b.coverImage ? {} : coverStyle(b)"><img v-if="b.coverImage" :src="b.coverImage" class="w-full h-full object-cover"><span class="absolute bottom-1 left-1 right-1 text-[10px] text-white font-bold truncate">{{ b.title }}</span><span class="absolute top-1 right-1 text-[9px] bg-black/50 text-white rounded px-1">{{ b.progress || 0 }}%</span></div><button class="text-xs mt-1 wr-shelf-accent inline-flex items-center gap-1.5" @click.stop="removeFromFolder([b.id])"><span class="shrink-0" v-html="icon('upload', { size: 12 })" aria-hidden="true"></span> 移出文件夹</button>
           </div>
         </div>
         <p v-if="!openFolder.books.length" class="text-sm" style="color:var(--shelf-text-secondary)">文件夹为空</p>

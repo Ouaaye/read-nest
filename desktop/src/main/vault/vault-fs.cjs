@@ -64,6 +64,33 @@ function hashFileSync(fs, filePath) {
 }
 
 /**
+ * 分块读取已打开的文件，同时可将每块完整写入暂存句柄。
+ * @param {import('node:fs/promises').FileHandle} source 读句柄。
+ * @param {import('node:fs/promises').FileHandle} [target] 写句柄。
+ * @returns {Promise<{sha256: string, bytes: number}>} 实读摘要与字节数。
+ */
+async function digestChunks(source, target) {
+    const hash = createHash('sha256');
+    const buffer = Buffer.allocUnsafe(CHUNK_BYTES);
+    let total = 0;
+    for (;;) {
+        const { bytesRead } = await source.read(buffer, 0, buffer.length, null);
+        if (bytesRead === 0) break;
+        if (target) {
+            let offset = 0;
+            while (offset < bytesRead) {
+                const { bytesWritten } = await target.write(buffer, offset, bytesRead - offset, total + offset);
+                if (bytesWritten === 0) throw new Error('暂存文件写入未前进。');
+                offset += bytesWritten;
+            }
+        }
+        hash.update(buffer.subarray(0, bytesRead));
+        total += bytesRead;
+    }
+    return { sha256: hash.digest('hex'), bytes: total };
+}
+
+/**
  * 把缓冲区完整写入句柄，处理短写。
  * @param {Object} fs 文件系统门面。
  * @param {number} handle 已打开的写句柄。
@@ -165,43 +192,51 @@ function createVaultFs({
     }
 
     /**
-     * 把只读源复制进暂存并校验摘要等于第 1 步读到的源摘要。
+     * 异步实读文件，分块计算摘要并关闭源句柄。
+     * @param {string} filePath 文件绝对路径。
+     * @returns {Promise<{sha256: string, bytes: number}>} 摘要与字节数。
+     */
+    async function hashFileAsync(filePath) {
+        const source = await fs.promises.open(filePath, 'r');
+        try {
+            return await digestChunks(source);
+        } finally {
+            await source.close();
+        }
+    }
+
+    /**
+     * 把只读源异步复制进独占暂存，刷新关闭后校验摘要。
      * @param {{sourcePath: string, stagedPath: string, expectedSha256: string}} options 复制参数。
-     * @returns {{sha256: string, bytes: number}} 暂存副本摘要与字节数。
+     * @returns {Promise<{sha256: string, bytes: number}>} 暂存副本摘要与字节数。
      * @throws {Error} 复制失败抛 `staging-failed`；摘要不符抛 `source-changed`。
      */
-    function copySourceToStaging({ sourcePath, stagedPath, expectedSha256 }) {
-        const hash = createHash('sha256');
-        const buffer = Buffer.allocUnsafe(CHUNK_BYTES);
-        let sourceHandle;
-        let stagedHandle;
-        let total = 0;
+    async function copySourceToStaging({ sourcePath, stagedPath, expectedSha256 }) {
+        let copied;
         try {
-            sourceHandle = fs.openSync(sourcePath, 'r');
-            stagedHandle = fs.openSync(stagedPath, 'wx');
-            for (;;) {
-                const read = fs.readSync(sourceHandle, buffer, 0, CHUNK_BYTES, null);
-                if (read === 0) break;
-                writeAll(fs, stagedHandle, buffer.subarray(0, read), total);
-                hash.update(buffer.subarray(0, read));
-                total += read;
+            const source = await fs.promises.open(sourcePath, 'r');
+            try {
+                const target = await fs.promises.open(stagedPath, 'wx');
+                try {
+                    copied = await digestChunks(source, target);
+                    await target.sync();
+                } finally {
+                    await target.close();
+                }
+            } finally {
+                await source.close();
             }
-            fs.fsyncSync(stagedHandle);
         } catch (error) {
             throw wrapFsError(error, VAULT_ERROR_CODES.STAGING_FAILED, 'staging-copy', { sourcePath });
-        } finally {
-            if (sourceHandle !== undefined) fs.closeSync(sourceHandle);
-            if (stagedHandle !== undefined) fs.closeSync(stagedHandle);
         }
-        const digest = hash.digest('hex');
-        if (digest !== expectedSha256) {
+        if (copied.sha256 !== expectedSha256) {
             throw createVaultError(VAULT_ERROR_CODES.SOURCE_CHANGED, '复制期间源文件发生变化，中止导入。', {
                 stage: 'staging-copy-verify',
                 expectedSha256,
-                actualSha256: digest,
+                actualSha256: copied.sha256,
             });
         }
-        return { sha256: digest, bytes: total };
+        return copied;
     }
 
     /**
@@ -237,7 +272,7 @@ function createVaultFs({
     async function publishImmutable({ stagedPath, target, expectedSha256, expectedBytes, code }) {
         let existing = null;
         try {
-            existing = hashFileSync(fs, target);
+            existing = await hashFileAsync(target);
         } catch (error) {
             if (error?.code !== 'ENOENT') throw wrapFsError(error, code, 'object-probe', { target });
         }
@@ -254,7 +289,7 @@ function createVaultFs({
         }
         ensureDir(path.dirname(target));
         await renameWithRetry(stagedPath, target, 'object-publish', code);
-        const actual = hashFileSync(fs, target);
+        const actual = await hashFileAsync(target);
         if (actual.sha256 !== expectedSha256 || actual.bytes !== expectedBytes) {
             // 目标由本次发布刚落位（探测阶段确认此前不存在），校验不符即移除，
             // 不让坏对象滞留在 objects/ 下被后续引用或误当已发布副本。
@@ -447,6 +482,7 @@ function createVaultFs({
         removeQuietly,
         pathExists,
         cleanupResidue,
+        hashFileAsync,
         hashFile: (filePath) => hashFileSync(fs, filePath),
     });
 }

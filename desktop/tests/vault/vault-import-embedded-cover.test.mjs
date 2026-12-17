@@ -167,6 +167,23 @@ test('含内嵌封面的 EPUB：解析载荷带字节过桥，记录与回读都
         mimeType: 'image/png',
     });
     assert.equal(result.book.coverObject.mimeType, 'image/png');
+    // R052 契约随动
+    const originalObserver = globalThis.IntersectionObserver;
+    t.after(() => {
+        if (originalObserver === undefined) delete globalThis.IntersectionObserver;
+        else globalThis.IntersectionObserver = originalObserver;
+    });
+    let intersect;
+    globalThis.IntersectionObserver = class {
+        constructor(callback) { intersect = callback; }
+        observe() {}
+        unobserve() {}
+    };
+    assert.equal(result.book.coverImage, undefined);
+    const target = { getClientRects: () => [{}] };
+    result.book.vaultCoverHooks(result.book).onVnodeMounted({ el: target });
+    intersect([{ target, isIntersecting: true }]);
+    await new Promise(resolve => setImmediate(resolve));
     assert.match(result.book.coverImage, /^data:image\/png;base64,/);
     assert.equal(result.book.coverImage, `data:image/png;base64,${PNG_BYTES.toString('base64')}`);
     store.close();

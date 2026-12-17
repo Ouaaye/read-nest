@@ -106,15 +106,42 @@ function digestReaderCopy(parse) {
  */
 function createImportFlow({ store, vaultFs, sourceRegistry, now = () => new Date().toISOString() }) {
     const confirmations = new Map();
+    // R052 契约随动：生产使用异步分块，既有 R051 内存门面可原样返回摘要。
+    const hashFile = vaultFs.hashFileAsync ?? vaultFs.hashFile;
+    let restoreGeneration = 0;
+
+    function captureBinding() {
+        return { root: store.vaultRoot(), vaultId: store.status().vaultId, restoreGeneration };
+    }
+
+    function assertBinding(binding) {
+        const current = captureBinding();
+        if (current.root !== binding.root || current.vaultId !== binding.vaultId
+            || current.restoreGeneration !== binding.restoreGeneration) {
+            throw createVaultError(VAULT_ERROR_CODES.CONFIRMATION_STALE, '导入期间金库绑定已变化，请重新导入。');
+        }
+    }
+
+    function readCurrentTarget(targetRecordId, targetVersionId) {
+        const current = store.readManifest()?.books.find(book => book.recordId === targetRecordId);
+        if (!current || current.versionId !== targetVersionId) {
+            throw createVaultError(VAULT_ERROR_CODES.CONFIRMATION_STALE, '目标记录版本已变化，拒绝继续导入。', {
+                recordId: targetRecordId,
+                expected: targetVersionId,
+                actual: current?.versionId ?? null,
+            });
+        }
+        return current;
+    }
 
     /**
      * @param {Object} source 登记项。
-     * @returns {string} 源文件 SHA-256。
+     * @returns {Promise<string>} 源文件 SHA-256。
      * @throws {Error} 读取失败时抛 `hash-failed`。
      */
-    function hashSource(source) {
+    async function hashSource(source) {
         try {
-            return vaultFs.hashFile(source.realPath).sha256;
+            return (await hashFile.call(vaultFs, source.realPath)).sha256;
         } catch (error) {
             throw createVaultError(VAULT_ERROR_CODES.HASH_FAILED, '读取源文件摘要失败。', {
                 fsCode: error?.code || null,
@@ -126,15 +153,15 @@ function createImportFlow({ store, vaultFs, sourceRegistry, now = () => new Date
     /**
      * 校验某个已登记阅读副本是否可用（存在且摘要一致）。
      * @param {{sha256: string, bytes: number, format: string}} ref 副本引用。
-     * @returns {void}
+     * @returns {Promise<void>}
      * @throws {Error} 缺失或摘要不符时抛 `source-object-missing`。
      */
-    function assertCopyAvailable(ref) {
+    async function assertCopyAvailable(ref) {
         const target = resolveInsideVault(storeRoot(), sourceObjectSegments(ref.sha256, ref.format));
         if (!vaultFs.pathExists(target)) {
             throw createVaultError(VAULT_ERROR_CODES.SOURCE_OBJECT_MISSING, '金库内的阅读副本缺失。', { sha256: ref.sha256, format: ref.format });
         }
-        const actual = vaultFs.hashFile(target);
+        const actual = await hashFile.call(vaultFs, target);
         if (actual.sha256 !== ref.sha256 || actual.bytes !== ref.bytes) {
             throw createVaultError(VAULT_ERROR_CODES.SOURCE_OBJECT_MISSING, '金库内的阅读副本已损坏。', {
                 sha256: ref.sha256,
@@ -251,8 +278,8 @@ function createImportFlow({ store, vaultFs, sourceRegistry, now = () => new Date
         const stagingDir = store.createOperationStaging(operationId);
         const stagedPath = path.join(stagingDir, `source-${expectedSha256}.${format}`);
         try {
-            const copied = vaultFs.copySourceToStaging({ sourcePath: source.realPath, stagedPath, expectedSha256 });
-            const rehashed = hashSource(source);
+            const copied = await vaultFs.copySourceToStaging({ sourcePath: source.realPath, stagedPath, expectedSha256 });
+            const rehashed = await hashSource(source);
             if (rehashed !== expectedSha256) {
                 throw createVaultError(VAULT_ERROR_CODES.SOURCE_CHANGED, '源文件在导入期间发生变化，中止导入。', {
                     expectedSha256,
@@ -264,6 +291,27 @@ function createImportFlow({ store, vaultFs, sourceRegistry, now = () => new Date
             vaultFs.removeQuietly(stagingDir);
             throw error;
         }
+    }
+
+    function prepareStagedCover(staged, parse, validate) {
+        try {
+            validate();
+            return stageCover({ parse, stagingDir: staged.stagingDir });
+        } catch (error) {
+            vaultFs.removeQuietly(staged.stagingDir);
+            throw error;
+        }
+    }
+
+    function cleanRejectedStaging(error, stagingDir) {
+        // 队列中的 revision、版本与写入闸门错误发生于提交之前。
+        const rejectedBeforeCommit = [
+            VAULT_ERROR_CODES.REVISION_CONFLICT, VAULT_ERROR_CODES.SLOT_CONFLICT, VAULT_ERROR_CODES.RECORD_NOT_FOUND,
+            VAULT_ERROR_CODES.VERSION_MISMATCH, VAULT_ERROR_CODES.VAULT_NOT_INITIALIZED, VAULT_ERROR_CODES.VAULT_FAULT,
+            VAULT_ERROR_CODES.HALTED_WRITES, VAULT_ERROR_CODES.POINTER_CHANGED_EXTERNALLY,
+        ].includes(error?.code);
+        if (error?.notCommitted || rejectedBeforeCommit) vaultFs.removeQuietly(stagingDir);
+        throw error;
     }
 
     /**
@@ -281,7 +329,9 @@ function createImportFlow({ store, vaultFs, sourceRegistry, now = () => new Date
             throw createVaultError(VAULT_ERROR_CODES.SOURCE_NOT_FOUND, '书源令牌无效或已失效。', { sourceToken });
         }
 
-        const newSourceSha256 = hashSource(source);
+        const binding = captureBinding();
+        const newSourceSha256 = await hashSource(source);
+        assertBinding(binding);
         const manifest = store.readManifest();
         if (!manifest) {
             throw createVaultError(VAULT_ERROR_CODES.VAULT_NOT_INITIALIZED, '金库尚未初始化，无法导入。');
@@ -297,12 +347,14 @@ function createImportFlow({ store, vaultFs, sourceRegistry, now = () => new Date
             : manifest.books.find((book) => book.source.sha256 === newSourceSha256 && book.format === sourceFormat);
 
         if (hit) {
-            assertCopyAvailable(hit.source);
+            await assertCopyAvailable(hit.source);
+            assertBinding(binding);
+            const current = readCurrentTarget(hit.recordId, hit.versionId);
             return {
                 result: 'already-exists',
                 recordId: hit.recordId,
                 versionId: hit.versionId,
-                status: hit.status,
+                status: current.status,
                 revision: store.currentRevision(),
             };
         }
@@ -334,19 +386,23 @@ function createImportFlow({ store, vaultFs, sourceRegistry, now = () => new Date
 
         const versionHit = manifest.books.find((book) => book.versionId === createVersionId({ sourceSha256: newSourceSha256, format }));
         if (versionHit) {
-            assertCopyAvailable(versionHit.source);
+            await assertCopyAvailable(versionHit.source);
+            assertBinding(binding);
+            const current = readCurrentTarget(versionHit.recordId, versionHit.versionId);
             return {
                 result: 'already-exists',
                 recordId: versionHit.recordId,
                 versionId: versionHit.versionId,
-                status: versionHit.status,
+                status: current.status,
                 revision: store.currentRevision(),
             };
         }
 
         const conflict = manifest.books.find((book) => book.conflictSlot === conflictSlot);
         if (conflict) {
-            assertCopyAvailable(conflict.source);
+            await assertCopyAvailable(conflict.source);
+            assertBinding(binding);
+            readCurrentTarget(conflict.recordId, conflict.versionId);
             const confirmationId = createConfirmationId();
             confirmations.set(confirmationId, {
                 confirmationId,
@@ -358,6 +414,7 @@ function createImportFlow({ store, vaultFs, sourceRegistry, now = () => new Date
                 targetVersionId: conflict.versionId,
                 targetTitle: conflict.title,
                 newSourceSha256,
+                binding,
                 createdAt: now(),
             });
             return {
@@ -372,8 +429,15 @@ function createImportFlow({ store, vaultFs, sourceRegistry, now = () => new Date
         }
 
         const operationId = createOperationId();
+        const versionId = createVersionId({ sourceSha256: newSourceSha256, format });
+        const validate = () => {
+            assertBinding(binding);
+            if (store.readManifest()?.books.some(book => book.conflictSlot === conflictSlot || book.versionId === versionId)) {
+                throw createVaultError(VAULT_ERROR_CODES.SLOT_CONFLICT, '导入期间目标版本或冲突槽已被占用，请重新核对。');
+            }
+        };
         const staged = await stageSource({ operationId, source, format, expectedSha256: newSourceSha256 });
-        const cover = stageCover({ parse, stagingDir: staged.stagingDir });
+        const cover = prepareStagedCover(staged, parse, validate);
         const record = buildRecord({
             bookId,
             recordId: createRecordId({ bookId, format, initialSourceSha256: newSourceSha256 }),
@@ -397,11 +461,7 @@ function createImportFlow({ store, vaultFs, sourceRegistry, now = () => new Date
             preStagedSources: [{ stagedPath: staged.stagedPath, sha256: staged.sha256, bytes: staged.bytes, format }],
             preStagedCovers: cover ? [{ stagedPath: cover.stagedPath, sha256: cover.sha256, bytes: cover.bytes }] : [],
             stagingDir: staged.stagingDir,
-        }).catch((error) => {
-            // 提交未成立时旧指针未动；本次暂存归本次操作所有，清掉不留垃圾（结果未知时保留，等重启核对）。
-            if (error?.notCommitted) vaultFs.removeQuietly(staged.stagingDir);
-            throw error;
-        });
+        }).catch(error => cleanRejectedStaging(error, staged.stagingDir));
         return {
             result: 'imported',
             recordId: record.recordId,
@@ -450,17 +510,15 @@ function createImportFlow({ store, vaultFs, sourceRegistry, now = () => new Date
             throw createVaultError(VAULT_ERROR_CODES.SOURCE_NOT_FOUND, '书源令牌已失效，需重新选择。', { sourceToken: confirmation.sourceToken });
         }
 
-        const target = store.readRecord(confirmation.targetRecordId);
-        if (target.versionId !== confirmation.targetVersionId) {
-            throw createVaultError(VAULT_ERROR_CODES.CONFIRMATION_STALE, '目标记录版本已变化，拒绝覆盖。', {
-                recordId: target.recordId,
-                expected: confirmation.targetVersionId,
-                actual: target.versionId,
-            });
-        }
-        assertCopyAvailable(target.source);
+        const validate = () => {
+            assertBinding(confirmation.binding);
+            return readCurrentTarget(confirmation.targetRecordId, confirmation.targetVersionId);
+        };
+        const target = validate();
+        await assertCopyAvailable(target.source);
 
-        const currentSha256 = hashSource(source);
+        const currentSha256 = await hashSource(source);
+        validate();
         if (currentSha256 !== confirmation.newSourceSha256) {
             throw createVaultError(VAULT_ERROR_CODES.SOURCE_CHANGED, '源文件在确认期间发生变化，拒绝覆盖。', {
                 expected: confirmation.newSourceSha256,
@@ -472,8 +530,10 @@ function createImportFlow({ store, vaultFs, sourceRegistry, now = () => new Date
         const format = parse.format;
         const title = typeof parse.title === 'string' && parse.title.trim() ? parse.title.trim() : stripExtension(source.fileName);
         const operationId = createOperationId();
-        const staged = await stageSource({ operationId, source, format, expectedSha256: confirmation.newSourceSha256 });
-        const cover = stageCover({ parse, stagingDir: staged.stagingDir });
+        const staged = await stageSource({
+            operationId, source, format, expectedSha256: confirmation.newSourceSha256,
+        });
+        const cover = prepareStagedCover(staged, parse, validate);
         const archivedLogs = store.readLogEntries({
             recordId: target.recordId,
             versionId: target.versionId,
@@ -507,10 +567,7 @@ function createImportFlow({ store, vaultFs, sourceRegistry, now = () => new Date
             preStagedSources: [{ stagedPath: staged.stagedPath, sha256: staged.sha256, bytes: staged.bytes, format }],
             preStagedCovers: cover ? [{ stagedPath: cover.stagedPath, sha256: cover.sha256, bytes: cover.bytes }] : [],
             stagingDir: staged.stagingDir,
-        }).catch((error) => {
-            if (error?.notCommitted) vaultFs.removeQuietly(staged.stagingDir);
-            throw error;
-        });
+        }).catch(error => cleanRejectedStaging(error, staged.stagingDir));
 
         return {
             result: 'replaced',
@@ -583,6 +640,7 @@ function createImportFlow({ store, vaultFs, sourceRegistry, now = () => new Date
     function invalidatePending() {
         const discarded = confirmations.size;
         confirmations.clear();
+        restoreGeneration += 1;
         return discarded;
     }
 

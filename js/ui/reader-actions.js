@@ -364,6 +364,8 @@ export function createReaderActions(options = {}) {
   const safeAsync = typeof options.safe === 'function' ? options.safe : fn => fn;
 
   let closingPromise = null;
+  let openedContent = null;
+  const readerContentFields = ['file', 'readerFile', 'readerFileName', 'chapters', 'toc', 'sectionCount', 'coverImage'];
   let finishing = false;
 
   function buildThemeConfig() {
@@ -464,7 +466,7 @@ export function createReaderActions(options = {}) {
     book.lastReadAt = timestamp;
     book.progressUpdatedAt = timestamp;
     book.updatedAt = timestamp;
-    // 段3a 桌面态双写分流：直交金库进度门面；IndexedDB 副本仍随 saveBookNow 暂留，剥离归段3b 收尾。
+    // 桌面进度由金库确认，阅读展示缓存走轻量字段保存。
     submitDesktopProgress(book, location);
     scheduleSave(book);
     scheduleSync();
@@ -565,11 +567,14 @@ export function createReaderActions(options = {}) {
       const book = state.currentBook;
       await flushDesktopProgress();
       if (book) {
-        await Promise.resolve(saveBookNow(book)).catch((error) => {
+        const contentChanged = openedContent?.book === book && (!openedContent.cacheSeeded
+          || readerContentFields.some(key => openedContent.fields[key] !== book[key]));
+        await Promise.resolve(!contentChanged ? scheduleSave(book, { flush: true }) : saveBookNow(book)).catch((error) => {
           logger.warn?.('[reader-actions] 关书保存失败', error);
           showToast(`保存失败：${error?.message || error}`, 4500);
         });
       }
+      openedContent = null;
       state.currentBook = null;
       state.toc = [];
       pdfTocIntervals = [];
@@ -594,6 +599,7 @@ export function createReaderActions(options = {}) {
     if (state.loadingReader) return false;
     state.loadingReader = true;
     try {
+      let cacheSeeded = true;
       if (!book?.file) {
         const hydrated = await hydrateDesktopBook(book);
         if (!hydrated) {
@@ -601,6 +607,13 @@ export function createReaderActions(options = {}) {
           return false;
         }
         book = hydrated;
+        try {
+          await saveBookNow(book);
+        } catch (error) {
+          cacheSeeded = false;
+          logger.warn?.('[reader-actions] 书源缓存写入失败', error);
+          showToast(`保存失败：${error?.message || error}`, 4500);
+        }
       }
       await hydrateDesktopNotes(book);
       onBeforeOpen(book);
@@ -608,6 +621,11 @@ export function createReaderActions(options = {}) {
       setAdapter(null);
 
       state.currentBook = book;
+      openedContent = {
+        book: state.currentBook,
+        fields: Object.fromEntries(readerContentFields.map(key => [key, state.currentBook[key]])),
+        cacheSeeded,
+      };
       state.readSessionSeconds = 0;
       state.readSessionFinished = false;
       state.view = 'reader';

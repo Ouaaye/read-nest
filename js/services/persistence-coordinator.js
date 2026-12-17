@@ -87,7 +87,13 @@ export function createPersistenceCoordinator(context = {}) {
     documentRef,
   });
 
-  const saveTimers = new Map();
+  const pendingReadingSaves = new Map();
+  const activeReadingSaves = new Map();
+  const readingFields = [
+    'lastPage', 'lastCfi', 'currentChapter', 'currentChapterTrusted', 'lastChapterTitle',
+    'progress', 'progressUpdatedAt', 'lastReadAt', 'readMinutes',
+    ...(usesDesktopVault ? [] : ['readingStatus', 'isFinished']),
+  ];
   const stamps = new Map();
   const pendingShelfDeletions = new Set();
   let lifecycleBound = false;
@@ -221,8 +227,7 @@ export function createPersistenceCoordinator(context = {}) {
 
   async function saveBookNow(book) {
     if (!book || isRestoringBackup()) return;
-    clearTimer(saveTimers.get(book.id));
-    saveTimers.delete(book.id);
+    cancelReadingTimer(book.id);
     const snapshot = deepToRaw(book);
     // 桌面态笔记按条走 notes 门面写金库；旧 IndexedDB 副本不得再随整书回写，
     // 否则重启回灌后会被旧副本覆盖。其余字段本轮保留现有落盘行为。
@@ -246,22 +251,58 @@ export function createPersistenceCoordinator(context = {}) {
   /** 窄字段事务：只提交变动元数据，避免复制章节正文。 */
   async function updateBookFields(id, patch) {
     if (!id || !db || typeof db.updateBookFields !== 'function' || isRestoringBackup()) return false;
-    clearTimer(saveTimers.get(id));
-    saveTimers.delete(id);
     const snapshot = deepToRaw({ ...patch, updatedAt: Date.now() });
     const saved = await db.updateBookFields(id, snapshot);
+    if (saved === false) return false;
     const updatedAt = saved?.updatedAt || snapshot.updatedAt;
     stamps.set(id, updatedAt);
     return { ...snapshot, updatedAt };
   }
 
-  function scheduleSave(book) {
-    if (!book || isRestoringBackup()) return;
-    clearTimer(saveTimers.get(book.id));
-    saveTimers.set(book.id, setTimer(() => {
-      saveTimers.delete(book.id);
-      saveBookNow(book).catch(error => showToast(`保存失败：${error.message}`));
-    }, DEFAULT_CONFIG.DEBOUNCE_MS));
+  function cancelReadingTimer(id) {
+    const pending = pendingReadingSaves.get(id);
+    if (pending) clearTimer(pending.timer);
+    pendingReadingSaves.delete(id);
+    return pending;
+  }
+
+  function flushReadingSave(id) {
+    const pending = cancelReadingTimer(id);
+    if (!pending) return activeReadingSaves.get(id) ?? Promise.resolve();
+    if (isRestoringBackup()) return Promise.resolve();
+    const { book } = pending;
+    const updatedAt = book.updatedAt;
+    const patch = Object.fromEntries(readingFields.filter(key => Object.hasOwn(book, key)).map(key => [key, book[key]]));
+    const writing = updateBookFields(id, patch).then(result => {
+      if (!result) throw new Error('阅读进度未写入。');
+      stamps.set(id, updatedAt);
+      mirrorBook(book);
+      mirrorShelf(getBooks());
+    }).finally(() => {
+      if (activeReadingSaves.get(id) === writing) activeReadingSaves.delete(id);
+    });
+    activeReadingSaves.set(id, writing);
+    return writing;
+  }
+
+  function reportReadingSaveFailure(error) {
+    showToast(`保存失败：${error?.message || error}`);
+  }
+
+  /**
+   * 合并同一本书的位置与阅读时长，关书时可等待积压或已发出的补丁。
+   * @param {Object} book 活动书籍。
+   * @param {{flush?: boolean}} [options] 要求立即冲刷本书。
+   * @returns {Promise<void>|undefined} 立即冲刷时返回其保存结果。
+   */
+  function scheduleSave(book, { flush = false } = {}) {
+    if (!book?.id || isRestoringBackup()) return;
+    if (flush) return flushReadingSave(book.id);
+    cancelReadingTimer(book.id);
+    const timer = setTimer(() => {
+      void flushReadingSave(book.id).catch(reportReadingSaveFailure);
+    }, DEFAULT_CONFIG.DEBOUNCE_MS);
+    pendingReadingSaves.set(book.id, { timer, book });
   }
 
   function flushSaves() {
@@ -276,12 +317,8 @@ export function createPersistenceCoordinator(context = {}) {
           console.warn('[persistence] 桌面进度冲刷失败', error);
         });
     }
-    const pendingIds = [...saveTimers.keys()];
-    for (const timer of saveTimers.values()) clearTimer(timer);
-    saveTimers.clear();
-    for (const id of pendingIds) {
-      const book = getBooks().find(item => item.id === id);
-      if (book) saveBookNow(book).catch(() => {});
+    for (const id of pendingReadingSaves.keys()) {
+      void flushReadingSave(id).catch(reportReadingSaveFailure);
     }
   }
 
@@ -367,10 +404,9 @@ export function createPersistenceCoordinator(context = {}) {
 
   function cancelPendingSaves(ids) {
     const requested = ids == null ? null : new Set(ids);
-    for (const [id, timer] of saveTimers) {
+    for (const id of pendingReadingSaves.keys()) {
       if (requested && !requested.has(id)) continue;
-      clearTimer(timer);
-      saveTimers.delete(id);
+      cancelReadingTimer(id);
       stamps.delete(id);
     }
   }
@@ -461,24 +497,23 @@ export async function __testPersistenceCoordinatorSuite() {
   coordinator.scheduleSave(books[0]);
   coordinator.scheduleSave(books[0]);
   assert(timers.size === 1, '重复 scheduleSave 应合并为单个防抖定时器');
+  // R052 契约随动
   coordinator.flushSaves();
   assert(timers.size === 0, 'flushSaves 应同步清空队列');
-  await Promise.resolve();
-  assert(saved.length === 1, 'flushSaves 应触发一次书籍写入');
-  await Promise.resolve();
+  await coordinator.scheduleSave(books[0], { flush: true });
+  assert(patched.length === 1 && saved.length === 0, 'flushSaves 应触发一次轻量字段写入');
   assert(mirrored.length === 1 && mirrored[0].id === 'b1', '单书写入后应派发本地镜像');
   assert(shelfMirrored.some(ids => ids.includes('b1')), '书籍写入后应刷新书架轻量索引');
   assert(rawCalls > 0, '写入前必须调用 deepToRaw');
   await coordinator.updateBookFields('b1', { tags: ['窄载荷'], updatedAt: 1 });
-  assert(patched.length === 1 && patched[0].patch.tags[0] === '窄载荷'
-    && !('chapters' in patched[0].patch), '窄字段更新不得携带章节正文');
+  assert(patched.length === 2 && patched[1].patch.tags[0] === '窄载荷'
+    && !('chapters' in patched[1].patch), '窄字段更新不得携带章节正文');
   coordinator.flushReadingSessionAndSaves();
   assert(readingFlushes === 1, '生命周期冲刷必须先结算阅读碎片时长');
   coordinator.scheduleSave(books[1]);
   coordinator.flushSaves();
-  assert(timers.size === 0 && saved.length === 2, '第二个队列项也应在 flush 后落盘');
-  await Promise.resolve();
-  await Promise.resolve();
+  await coordinator.scheduleSave(books[1], { flush: true });
+  assert(timers.size === 0 && patched.length === 3 && saved.length === 0, '第二个队列项也应在 flush 后轻量落盘');
   assert(mirrored.length === 2 && mirrored[1].id === 'b2', '后续书籍写入也应派发本地镜像');
   coordinator.bindLifecycle();
   assert(listeners.get('visibilitychange') === 1 && listeners.get('pagehide') === 1 && listeners.get('beforeunload') === 1,

@@ -170,7 +170,8 @@ test('.ts sidecar 存在也不再读取：无内嵌封面时记录保持无封�
     store.close();
 });
 
-test('书架加载按投影 coverObject 取封面，单本失败只降级为无封面', async () => {
+// R052 契约随动
+test('书架可见节点按投影 coverObject 取封面，单本失败只降级为无封面', async () => {
     const calls = [];
     const vault = {
         shelf: async () => ok({
@@ -189,9 +190,25 @@ test('书架加载按投影 coverObject 取封面，单本失败只降级为无�
     };
     const warnings = [];
     const originalWarn = console.warn;
+    const originalObserver = globalThis.IntersectionObserver;
+    const observed = [];
+    let intersect;
+    globalThis.IntersectionObserver = class {
+        constructor(callback) { intersect = callback; }
+        observe(target) { observed.push(target); }
+        unobserve() {}
+    };
     console.warn = (...args) => warnings.push(args.map(String).join(' '));
     try {
         const shelf = await loadVaultBooks(vault);
+        assert.deepEqual(calls, []);
+        for (const book of shelf.books) {
+            const element = { getClientRects: () => [{}] };
+            book.vaultCoverHooks?.(book)?.onVnodeMounted({ el: element });
+        }
+        assert.equal(observed.length, 2);
+        intersect(observed.map(target => ({ target, isIntersecting: true })));
+        await new Promise(resolve => setImmediate(resolve));
         assert.deepEqual(calls.sort(), ['rec_a', 'rec_b']);
         assert.equal(shelf.books[0].coverImage, `data:image/jpeg;base64,${COVER_BYTES.toString('base64')}`);
         assert.equal(shelf.books[1].coverImage, undefined);
@@ -200,5 +217,7 @@ test('书架加载按投影 coverObject 取封面，单本失败只降级为无�
         assert.match(warnings[0], /封面读取失败/);
     } finally {
         console.warn = originalWarn;
+        if (originalObserver === undefined) delete globalThis.IntersectionObserver;
+        else globalThis.IntersectionObserver = originalObserver;
     }
 });

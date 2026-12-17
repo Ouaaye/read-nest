@@ -14,6 +14,14 @@ const COVER_MIME_TYPES = Object.freeze(['image/jpeg', 'image/png', 'image/webp',
 /** 单个封面字节上限；超限明确拒绝导入，不截断伪装成可用封面。 */
 const MAX_COVER_BYTES = 8 * 1024 * 1024;
 
+/** 限制并行封面 IPC 数，避免滚动或打开文件夹时挤占首屏渲染。 */
+const MAX_CONCURRENT_COVER_READS = 4;
+const coverCaches = new WeakMap();
+const coverQueue = [];
+const observedCovers = new WeakMap();
+let activeCoverReads = 0;
+let coverObserver;
+
 /**
  * 把解析器产出的 DataURL 封面解码为可结构化克隆的字节载荷。
  * 不支持的图片类型（如 avif）按无封面导入；超过上限则明确报错终止导入。
@@ -85,9 +93,75 @@ async function readCoverDataUrl(vault, book) {
     }
 }
 
+function drainCoverQueue() {
+    while (activeCoverReads < MAX_CONCURRENT_COVER_READS && coverQueue.length) {
+        activeCoverReads += 1;
+        const { vault, book, complete } = coverQueue.shift();
+        void readCoverDataUrl(vault, book).then(complete).finally(() => {
+            activeCoverReads -= 1;
+            drainCoverQueue();
+        });
+    }
+}
+
+function enqueueCover(vault, key, book) {
+    if (!coverCaches.has(vault)) coverCaches.set(vault, new Map());
+    const cache = coverCaches.get(vault);
+    if (!cache.has(key)) {
+        const pending = new Promise(resolve => {
+            coverQueue.push({ vault, book, complete: resolve });
+        });
+        cache.set(key, pending);
+        drainCoverQueue();
+        void pending.then(dataUrl => { if (!dataUrl) cache.delete(key); });
+    }
+    return cache.get(key);
+}
+
+function stopObservingCover({ el }) {
+    if (observedCovers.delete(el)) coverObserver.unobserve(el);
+}
+
+function handleCoverVisibility(entries) {
+    for (const { target, isIntersecting } of entries) {
+        const request = observedCovers.get(target);
+        if (!isIntersecting || !request || request.started || !target.getClientRects().length) continue;
+        request.started = true;
+        coverObserver.unobserve(target);
+        const { vault, key, book, recordId, versionId } = request;
+        void enqueueCover(vault, key, { recordId, versionId, coverObject: book.coverObject }).then(dataUrl => {
+            if (dataUrl && observedCovers.get(target) === request && book.recordId === recordId && book.versionId === versionId) {
+                book.coverImage = dataUrl;
+            }
+        });
+    }
+}
+
+/**
+ * 将 Vue 节点生命周期接到实际可见事件。节点复用/卸载后旧请求不能写回。
+ * @param {Object} vault 桌面金库桥。
+ * @param {string} vaultId 金库身份，用于隔离会话缓存。
+ * @param {Object} book 当前模板持有的响应式投影。
+ * @returns {Object|undefined} 有封面引用时的节点生命周期绑定。
+ */
+function bindCoverVisibility(vault, vaultId, book) {
+    const { recordId, versionId, coverObject } = book;
+    if (!coverObject || typeof vault.readCover !== 'function' || typeof IntersectionObserver !== 'function') return undefined;
+    const key = JSON.stringify([vaultId, recordId, versionId, coverObject.sha256]);
+    const observe = ({ el }) => {
+        const previous = observedCovers.get(el);
+        if (book.coverImage || (previous?.book === book && previous.key === key)) return;
+        stopObservingCover({ el });
+        coverObserver ??= new IntersectionObserver(handleCoverVisibility);
+        observedCovers.set(el, { key, vault, book, recordId, versionId, started: false });
+        coverObserver.observe(el);
+    };
+    return { onVnodeMounted: observe, onVnodeUpdated: observe, onVnodeBeforeUnmount: stopObservingCover };
+}
+
 /**
  * 读取金库书架快照。recordId 用于书架条目键，bookId 保留为内容指纹。
- * 有 coverObject 的条目并行取回封面字节并挂成 coverImage；单本失败只降级本本。
+ * 有 coverObject 的条目由对应模板节点可见后挂入 coverImage；单本失败只降级本本。
  * @param {Object} [vault] 桌面金库桥。
  * @returns {Promise<{ok: boolean, status: Object, books: Object[], code?: string}>} 含 revision 的书架投影或未就绪状态。
  */
@@ -118,12 +192,13 @@ export async function loadVaultBooks(vault = globalThis.readnestDesktop.vault) {
             if (Number.isInteger(position.index)) next.currentChapter = position.index;
             if (Number.isFinite(position.percent)) next.progress = position.percent;
         }
+        if (book.coverObject) {
+            Object.defineProperty(next, 'vaultCoverHooks', {
+                value: reactiveBook => bindCoverVisibility(vault, status?.vaultId, reactiveBook),
+            });
+        }
         return next;
     });
-    await Promise.all(projected.map(async (book) => {
-        const coverImage = await readCoverDataUrl(vault, book);
-        if (coverImage) book.coverImage = coverImage;
-    }));
     const ready = !['unbound', 'uninitialized', 'fault'].includes(status?.state);
     return { ok: ready, status, books: projected };
 }

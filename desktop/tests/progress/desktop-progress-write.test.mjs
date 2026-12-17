@@ -162,7 +162,10 @@ function makeReaderActionsHarness({ usesDesktopVault, reportVaultCommit, loadVau
             flushAIPersistence: () => {},
         },
         persistence: {
-            scheduleSave: book => { events.push(`schedule-save:${book.id}`); },
+            // R052 契约随动
+            scheduleSave: (book, { flush = false } = {}) => {
+                events.push(`${flush ? 'flush-reading-save' : 'schedule-save'}:${book.id}`);
+            },
             scheduleSync: () => {},
             saveBookNow: async book => { events.push(`save-book-now:${book.id}`); },
             persistLayout: () => {},
@@ -357,7 +360,8 @@ test('handleRelocate（T2）：桌面态流式与 PDF 均直交 saveVaultProgres
     }
 });
 
-test('closeReader（T3）：关书完成前排空合并缓冲且早于 saveBookNow；冲刷失败留告警且不伪装成功', async () => {
+// R052 契约随动
+test('closeReader（T3）：关书完成前排空金库缓冲且早于轻量补丁；冲刷失败留告警且不伪装成功', async () => {
     const stub = createMemoryVaultStub();
     const previousDesktop = globalThis.readnestDesktop;
     globalThis.readnestDesktop = { vault: stub.vault };
@@ -367,7 +371,7 @@ test('closeReader（T3）：关书完成前排空合并缓冲且早于 saveBookN
             usesDesktopVault: () => true,
             reportVaultCommit: async task => {
                 const value = await task();
-                if (value?.flushed) order.push('vault-flushed');
+                if (value?.flushed) order.push(harness.events.length);
                 return value;
             },
             loadVaultProgressFacade: async () => ({ saveVaultProgress, flushVaultProgress }),
@@ -388,8 +392,11 @@ test('closeReader（T3）：关书完成前排空合并缓冲且早于 saveBookN
         assert.equal(stub.flushCount(), 1, 'closeReader 必须调一次 flushVaultProgress');
         assert.equal(stub.pendingCount(), 0, 'closeReader 返回前合并缓冲必须已清空');
         assert.equal(stub.committed.length, 1);
-        assert.deepEqual(order, ['vault-flushed']);
-        assert.ok(harness.events.includes(`save-book-now:${EPUB_RECORD_ID}`), '段3a 双写仍保留 saveBookNow');
+        assert.equal(order.length, 1);
+        const flushIndex = harness.events.indexOf(`flush-reading-save:${EPUB_RECORD_ID}`);
+        assert.ok(flushIndex >= order[0], '先排空金库缓冲，再冲刷阅读字段补丁');
+        assert.ok(harness.events.indexOf('after-close') > flushIndex, '关书返回前应完成轻量冲刷');
+        assert.ok(!harness.events.includes(`save-book-now:${EPUB_RECORD_ID}`), '纯阅读进度不得触发整书保存');
 
         // 冲刷失败：reportVaultCommit 收到 rejection，logger 记录告警，不伪装成功。
         const failStub = createMemoryVaultStub({ failFlush: true });

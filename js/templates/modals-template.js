@@ -12,7 +12,7 @@ export const bookDetailTemplate = /* html */ `\
            style="background:var(--shelf-bg-card);color:var(--shelf-text-primary)">
         <div class="flex items-start gap-4">
           <div class="book-spine-effect relative w-28 shrink-0 self-start rounded-lg overflow-hidden p-3 pl-5 text-white text-sm font-semibold flex items-end"
-               style="aspect-ratio:3/4" :style="detailBook.coverImage ? {} : coverStyle(detailBook)">
+               style="aspect-ratio:3/4" v-bind="detailBook.vaultCoverHooks?.(detailBook)" :style="detailBook.coverImage ? {} : coverStyle(detailBook)">
             <img v-if="detailBook.coverImage" :src="detailBook.coverImage" :alt="detailBook.title" class="absolute inset-0 w-full h-full object-cover">
             <span v-else class="w-full" style="display:-webkit-box;-webkit-line-clamp:4;-webkit-box-orient:vertical;overflow:hidden;overflow-wrap:anywhere;word-break:break-word">{{ detailBook.title }}</span>
           </div>
