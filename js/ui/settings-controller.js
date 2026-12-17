@@ -110,13 +110,6 @@ export const DEFAULT_CLOUD_SYNC_CONFIG = Object.freeze({
     objectKey: 'weread/sync-v1.json',
   }),
 });
-export const BACKUP_EXCLUDED_SETTINGS = Object.freeze(new Set([
-  DEVICE_ID_KEY,
-  STORAGE_KEYS.CLOUD_SYNC_CONFIG,
-  STORAGE_KEYS.SYNC_PASSPHRASE,
-  STORAGE_KEYS.SYNC_LINEAGE,
-]));
-
 /** 需在 IndexedDB 中额外保留快照的敏感配置键。 */
 export const SENSITIVE_SETTING_KEYS = Object.freeze([
   STORAGE_KEYS.AI_CONFIG,
@@ -128,6 +121,13 @@ export const SENSITIVE_SETTING_KEYS = Object.freeze([
   STORAGE_KEYS.CLOUD_SYNC_CONFIG,
   STORAGE_KEYS.SYNC_PASSPHRASE,
 ]);
+
+/** 冷备排除本机身份、同步谱系及凭据所在的配置组。 */
+export const BACKUP_EXCLUDED_SETTINGS = Object.freeze(new Set([
+  DEVICE_ID_KEY,
+  STORAGE_KEYS.SYNC_LINEAGE,
+  ...SENSITIVE_SETTING_KEYS,
+]));
 
 function getStorage() {
   try {
@@ -1264,23 +1264,24 @@ function hasUsableOriginalBookFile(book) {
   return typeof file.slice === 'function' || typeof file.arrayBuffer === 'function';
 }
 
+/** 校验冷备设置并跳过旧备份携带的本机专属键，返回可恢复的条目。 */
 export function validateBackupSettings(settings) {
   if (settings === undefined) return null;
   if (!settings || typeof settings !== 'object' || Array.isArray(settings)) {
     throw new TypeError('冷备份 settings 必须是对象。');
   }
-  return Object.entries(settings).map(([key, value]) => {
+  const entries = [];
+  for (const [key, value] of Object.entries(settings)) {
     if (!key.startsWith('weread:')) {
       throw new TypeError(`冷备份包含非 weread 设置键：${key}`);
     }
-    if (BACKUP_EXCLUDED_SETTINGS.has(key)) {
-      throw new TypeError(`冷备份不得恢复本机专属设置：${key}`);
-    }
+    if (BACKUP_EXCLUDED_SETTINGS.has(key)) continue;
     if (typeof value !== 'string') {
       throw new TypeError(`冷备份设置 ${key} 必须是原始字符串。`);
     }
-    return [key, value];
-  });
+    entries.push([key, value]);
+  }
+  return entries;
 }
 
 /**
@@ -1303,7 +1304,9 @@ export function applyBackupSettings(settingEntries, { preservedKeys = [] } = {})
     }
   }
   for (const key of staleKeys) storage.removeItem(key);
-  for (const [key, value] of settingEntries) storage.setItem(key, value);
+  for (const [key, value] of settingEntries) {
+    if (!preserved.has(key)) storage.setItem(key, value);
+  }
 }
 
 /**
@@ -2622,13 +2625,8 @@ export async function __testSettingsControllerSuite() {
       validateBackupSettings({ [STORAGE_KEYS.READER_FONT_SIZE]: '21' }).length === 1,
       '合法备份设置校验失败',
     );
-    let rejectedDevice = false;
-    try {
-      validateBackupSettings({ [DEVICE_ID_KEY]: 'dev' });
-    } catch {
-      rejectedDevice = true;
-    }
-    assert(rejectedDevice, '设备身份不应进入冷备份设置');
+    assert(validateBackupSettings({ [DEVICE_ID_KEY]: 'dev' }).length === 0,
+      '冷恢复应跳过旧备份里的设备身份');
     assert(
       normalizeAIEndpoint('https://api.example.com/v1/models?token=ignored', 'chat/completions')
         === 'https://api.example.com/v1/chat/completions',
@@ -2680,6 +2678,7 @@ export async function __testSettingsControllerSuite() {
     );
 
     memory.set(DEVICE_ID_KEY, 'dev-local');
+    memory.set(STORAGE_KEYS.GIST_TOKEN, 'local-sentinel');
     memory.set('foreign:key', 'keep');
     memory.set(STORAGE_KEYS.AI_SKILLS, 'stale');
     applyBackupSettings([
@@ -2690,7 +2689,7 @@ export async function __testSettingsControllerSuite() {
     assert(memory.get('foreign:key') === 'keep', '冷恢复误删外部设置');
     assert(memory.get(STORAGE_KEYS.AI_SKILLS) == null, '冷恢复未移除旧设置');
     assert(memory.get(STORAGE_KEYS.READER_FONT_SIZE) === '27', '冷恢复未应用新设置');
-    assert(memory.get(STORAGE_KEYS.GIST_TOKEN) === 'restored-token', '冷恢复未应用 Gist 设置');
+    assert(memory.get(STORAGE_KEYS.GIST_TOKEN) === 'local-sentinel', '冷恢复覆盖本机 Gist 凭据');
 
     const dictState = {
       view: 'reader',

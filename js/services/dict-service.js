@@ -150,15 +150,25 @@ const DEEPL_PRO_ENDPOINT = 'https://api.deepl.com/v2/translate';
 const DEEPL_FREE_KEY_SUFFIX = /:fx\s*$/iu;
 const DEEPL_LANGUAGE_PATTERN = /^[a-z]{2,3}(?:-[a-z]{2,4})?$/u;
 
-/** 依据 DeepL Key 的 `:fx` 后缀自动决议免费/专业端点。 */
+/** 选择 DeepL 免费/专业端点，仅在启用且配置可信 HTTPS 模板时经代理访问。 */
 function resolveDeepLEndpoint(apiKey, proxyOptions = null) {
     const endpoint = DEEPL_FREE_KEY_SUFFIX.test(cleanText(apiKey))
         ? DEEPL_FREE_ENDPOINT
         : DEEPL_PRO_ENDPOINT;
-    if (!proxyOptions) return endpoint;
-    return wrapWithCorsProxy(endpoint, proxyOptions.customProxy || '', {
-        enabled: proxyOptions.enabled !== false,
-    });
+    const template = proxyOptions?.customProxy;
+    if (proxyOptions?.enabled !== true || !template?.includes('{url}')) return endpoint;
+
+    const targetMarker = 'readnest-proxy-target';
+    try {
+        const proxy = new URL(template.replaceAll('{url}', targetMarker));
+        if (proxy.protocol !== 'https:' || proxy.username || proxy.password
+            || /(^|\.)allorigins\.win\.?$/iu.test(proxy.hostname)
+            || proxy.hostname.includes(targetMarker) || proxy.hash.includes(targetMarker)
+            || !`${proxy.pathname}${proxy.search}`.includes(targetMarker)) return endpoint;
+        return new URL(wrapWithCorsProxy(endpoint, template)).href;
+    } catch {
+        return endpoint;
+    }
 }
 /**
  * DeepL 语言代号大写归一化：zh/en/ja 等基础码直接大写；
@@ -669,26 +679,14 @@ async function lookupWithDeepL(
         const context = cleanText(options?.contextText).slice(0, 1600);
         if (context) payload.context = context;
 
-        const hasProxyConfig = Object.prototype.hasOwnProperty.call(config, 'corsProxyEnabled')
-            || Object.prototype.hasOwnProperty.call(config, 'corsProxyUrl')
-            || Object.prototype.hasOwnProperty.call(config, 'corsProxy');
-        // 代理端点统一由 network-proxy 规范化提取器解析（与阅读风向标同源）
-        const proxyConfig = resolveCorsProxyConfig(config);
-        const endpoint = resolveDeepLEndpoint(
-            apiKey,
-            hasProxyConfig
-                ? {
-                    customProxy: proxyConfig.customProxy,
-                    enabled: proxyConfig.enabled,
-                }
-                : null,
-        );
+        const endpoint = resolveDeepLEndpoint(apiKey, resolveCorsProxyConfig(config));
 
         const response = await Promise.race([
             fetcher(endpoint, {
                 method: 'POST',
                 signal: controller.signal,
                 credentials: 'omit',
+                redirect: 'error',
                 headers: {
                     Accept: 'application/json',
                     'Content-Type': 'application/json',
@@ -1592,7 +1590,7 @@ export async function __testDictServiceSuite() {
                 apiKey: 'test-key:fx',
                 model: 'DeepL',
                 corsProxyEnabled: true,
-                corsProxyUrl: 'https://worker.example/?url=',
+                corsProxyUrl: 'https://worker.example/?url={url}',
             },
             targetLang: 'zh',
             direction: 'target-to-zh',

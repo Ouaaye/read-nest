@@ -530,23 +530,23 @@ export const DICT_SETTINGS_PANEL_TEMPLATE = `
                   <span>
                     启用通用 CORS 代理
                     <span class="block mt-1 leading-relaxed" style="color:var(--reader-text-sub)">
-                      供 DeepL 查词与阅读风向标共用；关闭后直连原生端点。
+                    供 DeepL 查词与阅读风向标共用。DeepL 默认直连，关闭代理后风向标也直连。
                     </span>
                   </span>
                 </label>
                 <label v-if="state.dictConfig.corsProxyEnabled" class="block text-xs"
-                       style="color:var(--reader-text-sub)">CORS 代理端点（留空使用内置公共代理）
+                       style="color:var(--reader-text-sub)">CORS 代理端点
                   <input v-model="state.dictConfig.corsProxyUrl" @change="persistDictConfig"
-                         placeholder="https://my-worker.example/?url=" autocomplete="off"
+                         placeholder="https://my-worker.example/?url={url}" autocomplete="off"
                          class="mt-1 w-full rounded-lg border px-3 py-2 text-sm outline-none focus:ring-2"
                          style="background:var(--reader-bg-page);color:var(--reader-text-main);border-color:var(--reader-border-line);--tw-ring-color:var(--reader-border-line)">
                   <span class="block mt-1 text-[11px] leading-relaxed" style="color:var(--reader-text-sub)">
-                    支持 “?url=” 前缀或 “{url}” 模板；留空使用当前内置公共代理。
+                    DeepL 仅接受自建 HTTPS “{url}” 模板。阅读风向标支持前缀或模板，留空使用内置公共代理。
                   </span>
                 </label>
                 <p v-if="state.dictConfig.corsProxyEnabled"
                    class="text-[11px] leading-relaxed" style="color:var(--reader-text-sub)">
-                  注意：DeepL API Key 会随请求经所选代理转发，请优先使用自建可信 Worker。
+                  启用并配置自建代理后，DeepL API Key 会随请求经该代理转发，请确认你信任该端点。
                 </p>
               </div>
 
