@@ -1,4 +1,4 @@
-/**
+﻿/**
  * @module core/file-importer
  * @description 电子书文件解析门面。本模块不依赖 Vue 状态，也不挂载或修改宿主 DOM。
  *
@@ -37,6 +37,64 @@ function xmlDocument(text) {
 function htmlDocument(text) {
   if (typeof DOMParser !== 'function') throw new Error('当前环境缺少 HTML 解析能力');
   return new DOMParser().parseFromString(text, 'text/html');
+}
+
+function sanitizeHtmlText(text) {
+  return String(text)
+    .replace(/<script\b[^>]*>[\s\S]*?<\/script\s*>/gi, '')
+    .replace(/<script(?=[\s/>])(?:[^"'<>]|"[^"]*"|'[^']*')*>|<\/script\s*>/gi, '')
+    .replace(/<[^>]*>/g, (tag) => tag
+      .replace(/\son\w+\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)/gi, ''))
+    .replace(/<(?=script)/gi, '&lt;');
+}
+
+/**
+ * 复制 EPUB 并仅净化 XHTML/HTML 条目的脚本与事件属性。
+ * @param {File|Blob} file EPUB 原文件
+ * @param {*} [Zip] 可选 JSZip 构造器
+ * @returns {Promise<Blob>} Foliate 使用的净化 EPUB 阅读副本
+ */
+export async function sanitizeEpubBook(file, Zip) {
+  Zip = await getZipConstructor(Zip);
+  const sourceZip = await Zip.loadAsync(await file.arrayBuffer());
+  const rootEntry = sourceZip.file('META-INF/container.xml');
+  const rootDoc = rootEntry ? xmlDocument(await rootEntry.async('string')) : null;
+  const opfPath = rootDoc && !xmlElements(rootDoc, 'parsererror').length
+    ? xmlElements(rootDoc, 'rootfile')[0]?.getAttribute('full-path')
+    : Object.keys(sourceZip.files).find((path) => /(^|\/)content\.opf$/i.test(path));
+  const opfEntry = opfPath && sourceZip.file(opfPath);
+  const htmlPaths = new Set();
+  if (opfEntry) {
+    const opf = xmlDocument(await opfEntry.async('string'));
+    for (const item of xmlElements(opf, 'item')) {
+      const mediaType = item.getAttribute('media-type') || '';
+      const href = item.getAttribute('href') || '';
+      if (/^(application\/xhtml\+xml|text\/html)$/i.test(mediaType)
+        || /\.x?html?$/i.test(href)) {
+        const path = resolveZipEntryPath(opfPath, href);
+        if (path) htmlPaths.add(path);
+      }
+    }
+  }
+  for (const path of Object.keys(sourceZip.files)) {
+    if (/\.(?:xhtml?|html?)$/i.test(path)) htmlPaths.add(path);
+  }
+  const sanitizedZip = new Zip();
+  for (const [path, entry] of Object.entries(sourceZip.files)) {
+    if (entry.dir) {
+      sanitizedZip.folder(path);
+      continue;
+    }
+    const bytes = htmlPaths.has(path)
+      ? new TextEncoder().encode(sanitizeHtmlText(await entry.async('string')))
+      : await entry.async('uint8array');
+    sanitizedZip.file(path, bytes);
+  }
+  return sanitizedZip.generateAsync({
+    type: 'blob',
+    mimeType: 'application/epub+zip',
+    compression: 'DEFLATE',
+  });
 }
 
 function xmlElements(doc, name) {
@@ -233,11 +291,17 @@ export async function parseEpubBook(file, Zip) {
     const entry = entryPath && zip.file(entryPath);
     if (!entry || entry.dir) continue;
     const doc = htmlDocument(await entry.async('string'));
-    const title = doc.querySelector('h1,h2,h3')?.textContent?.trim()
-      || doc.querySelector('title')?.textContent?.trim()
+    const heading = [...doc.getElementsByTagName('*')]
+      .find((node) => /^(h1|h2|h3)$/i.test(node.tagName));
+    const titleNode = doc.getElementsByTagName('title')[0];
+    const title = heading?.textContent?.trim()
+      || titleNode?.textContent?.trim()
       || `第 ${chapters.length + 1} 章`;
-    doc.querySelectorAll('script,style,svg,nav,head').forEach((node) => node.remove());
-    const content = (doc.body?.textContent || doc.documentElement?.textContent || '')
+    for (const name of ['script', 'style', 'svg', 'nav', 'head']) {
+      [...doc.getElementsByTagName(name)].forEach((node) => node.parentNode?.removeChild(node));
+    }
+    const body = doc.getElementsByTagName('body')[0];
+    const content = (body?.textContent || doc.documentElement?.textContent || '')
       .replace(/\s+/g, ' ')
       .trim();
     if (!content) continue;
@@ -695,7 +759,9 @@ export async function parseBookFile(file, options = {}) {
   const route = await detectFileFormat(file, fileName);
   let parsed;
   if (route.format === 'epub') {
-    parsed = await parseEpubBook(file, options.Zip);
+    const readerFile = await sanitizeEpubBook(file, options.Zip);
+    parsed = await parseEpubBook(readerFile, options.Zip);
+    parsed.readerFile = readerFile;
   } else if (route.format === 'txt') {
     parsed = await parseTextBook(file);
   } else if (route.format === 'pdf') {
@@ -740,6 +806,9 @@ export async function parseBookFile(file, options = {}) {
   if (route.format === 'txt') {
     result.readerFile = await textChaptersToEpub(title, chapters, options.Zip);
     result.readerFileName = `${baseName}.epub`;
+  } else if (route.format === 'epub') {
+    result.readerFile = parsed.readerFile;
+    result.readerFileName = fileName || `${baseName}.epub`;
   }
   return result;
 }
