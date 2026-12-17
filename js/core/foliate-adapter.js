@@ -455,6 +455,7 @@ export class FoliateAdapter {
         this._paintedNotes = new Map();
         this._highlightQueue = Promise.resolve();
         this._turnQueue = Promise.resolve();
+        this._cancelTurnProbe = null;
         this._layoutQueue = Promise.resolve();
         this._layoutGeneration = 0;
         this._view = null;
@@ -1305,6 +1306,7 @@ export class FoliateAdapter {
     async destroy() {
         if (this._destroyed) return;
         this._destroyed = true;
+        this._cancelTurnProbe?.();
         this._noteNavigationGeneration++;
         this._layoutGeneration++;
 
@@ -1498,27 +1500,66 @@ export class FoliateAdapter {
      * 任一情况都会重建 renderer，使后续导航（含笔记跳转）恢复可用。
      */
     async _turnPageSafely(method, distance) {
+        const view = this._view;
+        const renderer = view.renderer;
+        const isCurrent = () => !this._destroyed && this._view === view && view.renderer === renderer;
         const fallbackIndex = this._currentRendererIndex() ?? this._lastLocation?.index;
         const before = this._rendererPosition();
         // 双保险：enter _turnPageSafely 后再次确认未越过 section 首尾边界，
         // 防止异常状态下的 paginator 继续访问 sections[undefined] 并遗留 #locked。
         if (this._isAtTerminalBoundary(method === 'next' ? 1 : -1)) return;
         try {
-            await this._view[method](distance);
+            await view[method](distance);
         } catch (error) {
+            if (!isCurrent()) return;
             if (!this._isRendererLoadFailure(error)) throw error;
             await this._recoverFromLoadFailure(error, fallbackIndex);
             return;
         }
         // 固定版式没有可比较的分页位置，且其越界调用本身是安全 no-op。
-        if (this._view.isFixedLayout || !before) return;
-        // 给最后一次滚动留出落地时间，再判断位置是否真的没有移动。
-        await new Promise(resolve => setTimeout(resolve, 120));
-        if (this._positionChanged(before, this._rendererPosition())) return;
+        if (!isCurrent() || view.isFixedLayout || !before) return;
+        const hasMoved = () => this._positionChanged(before, this._rendererPosition());
+        if (hasMoved()) return;
+        const moved = await this._waitForTurnProgress(view, isCurrent, hasMoved);
+        if (moved || !isCurrent()) return;
         const index = this._validSectionIndex(fallbackIndex);
         if (index === null) return;
         console.warn('[foliate-adapter] 翻页后位置未变化，renderer 疑似仍处于锁定状态，正在重建');
         await this._recoverRenderer(index);
+    }
+
+    /** 等候延迟的 relocate，无事件接口时逐帧查位移，超时后释放串行翻页队列。 */
+    _waitForTurnProgress(view, isCurrent, hasMoved) {
+        const canListen = typeof view.addEventListener === 'function'
+            && typeof view.removeEventListener === 'function';
+        return new Promise(resolve => {
+            let frame;
+            let timer;
+            const finish = moved => {
+                if (this._cancelTurnProbe !== cancel) return;
+                this._cancelTurnProbe = null;
+                clearTimeout(timer);
+                if (frame !== undefined) globalThis.cancelAnimationFrame?.(frame);
+                if (canListen) view.removeEventListener('relocate', check);
+                resolve(moved);
+            };
+            const cancel = () => finish(false);
+            const check = () => {
+                if (!isCurrent()) cancel();
+                else if (hasMoved()) finish(true);
+            };
+            const tick = () => {
+                frame = undefined;
+                check();
+                if (this._cancelTurnProbe === cancel) frame = globalThis.requestAnimationFrame(tick);
+            };
+            this._cancelTurnProbe = cancel;
+            if (canListen) view.addEventListener('relocate', check);
+            else if (typeof globalThis.requestAnimationFrame === 'function') {
+                frame = globalThis.requestAnimationFrame(tick);
+            }
+            timer = setTimeout(() => finish(isCurrent() && hasMoved()), 150);
+        });
     }
 
     /** 越界异常后的受控恢复；无法确定恢复目标时抛出语义化错误。 */

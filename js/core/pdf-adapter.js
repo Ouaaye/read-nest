@@ -203,6 +203,7 @@ export class PdfAdapter {
         this._listeners = new Map();
         this._pages = new Map();     // pageNumber -> { wrapper, canvas, textLayer, annotationLayer, renderTask, token, rendered }
         this._root = null;
+        this._scrollGeometry = null;
         this._observer = null;
         this._resizeObserver = null;
         this._resizeTimer = null;
@@ -249,13 +250,16 @@ export class PdfAdapter {
         root.addEventListener('mouseup', this._onMouseUp);
         root.addEventListener('scroll', this._onScroll, { passive: true });
         if (typeof ResizeObserver !== 'undefined') {
-            this._resizeObserver = new ResizeObserver(() => {
+            this._resizeObserver = new ResizeObserver((entries) => {
+                this._scrollGeometry = null;
+                if (!entries.some(entry => entry.target === this.container)) return;
                 clearTimeout(this._resizeTimer);
                 this._resizeTimer = setTimeout(() => {
                     if (this.pdfDoc && typeof this.scale !== 'number') this._rerenderAll();
                 }, 150);
             });
             this._resizeObserver.observe(this.container);
+            this._resizeObserver.observe(root);
         }
         this._mounted = true;
         this.applyTheme({ themeId: this.themeId });
@@ -437,6 +441,7 @@ export class PdfAdapter {
         }
         try { this.pdfDoc?.destroy(); } catch { /* 忽略 */ }
         this._pages.clear();
+        this._scrollGeometry = null;
         this.highlights.clear();
         this._highlightTailNotes.clear();
         this._listeners.clear();
@@ -465,6 +470,7 @@ export class PdfAdapter {
         this._observer?.disconnect();
         this._cancelAllRenders();
         this._pages.clear();
+        this._scrollGeometry = null;
         if (this._root) this._root.replaceChildren();
         if (this.pdfDoc) {
             try { await this.pdfDoc.destroy(); } catch { /* 忽略 */ }
@@ -526,6 +532,7 @@ export class PdfAdapter {
         const root = this._root;
         root.replaceChildren();
         this._pages.clear();
+        this._scrollGeometry = null;
         root.style.display = this.options.mode === 'single' ? 'flex' : 'block';
         root.style.justifyContent = 'center';
         const first = await this.pdfDoc.getPage(1);
@@ -536,6 +543,7 @@ export class PdfAdapter {
 
         const count = this.options.mode === 'single' ? 0 : this.numPages;
         for (let n = 1; n <= count; n++) this._createPageShell(n, w, h);
+        this._scrollGeometry = null;
 
         if (this.options.mode === 'single') {
             await this._showSinglePage(1);
@@ -614,8 +622,13 @@ export class PdfAdapter {
             const dpr = Math.min(this.options.maxDpr, window.devicePixelRatio || 1);
 
             const { canvas, wrapper } = page;
-            wrapper.style.width = `${viewport.width}px`;
-            wrapper.style.height = `${viewport.height}px`;
+            const width = `${viewport.width}px`;
+            const height = `${viewport.height}px`;
+            if (wrapper.style.width !== width || wrapper.style.height !== height) {
+                wrapper.style.width = width;
+                wrapper.style.height = height;
+                this._scrollGeometry = null;
+            }
             canvas.width = Math.floor(viewport.width * dpr);
             canvas.height = Math.floor(viewport.height * dpr);
             canvas.style.width = `${viewport.width}px`;
@@ -742,19 +755,50 @@ export class PdfAdapter {
         });
     }
 
+    /** 缓存相对首个 wrapper 的纵向区间，使滚动只改变共同原点。 */
+    _measureScrollGeometry() {
+        const pages = [];
+        let origin;
+        let ordered = true;
+        for (const [pageNumber, { wrapper }] of this._pages) {
+            const rect = wrapper.getBoundingClientRect();
+            origin ??= rect.top;
+            const top = rect.top - origin;
+            const bottom = rect.bottom - origin;
+            const previous = pages.at(-1);
+            if (previous && (top < previous.top || bottom < previous.bottom)) ordered = false;
+            pages.push({ pageNumber, wrapper, top, bottom });
+        }
+        const geometry = { pages, ordered };
+        this._scrollGeometry = geometry;
+        return geometry;
+    }
+
     _syncPageFromScroll() {
-        if (this.options.mode === 'single' || !this._root) return;
-        // 滚动探针（Scroll Spy）：取与视口相交面积最大的物理页码作为当前页，
-        // 页界过渡比 1/3 中线命中法更稳定，且与大纲高亮的感知位置一致。
+        if (this.options.mode === 'single' || !this._root || !this._pages.size) return;
         const rootRect = this._root.getBoundingClientRect();
+        const { pages, ordered } = this._scrollGeometry ?? this._measureScrollGeometry();
+        const firstRect = pages[0].wrapper.getBoundingClientRect();
+        // 候选边界放宽一像素吸收子像素取整，最终仍用实际 rect 比较相交高度。
+        const viewTop = rootRect.top - firstRect.top - 1;
+        const viewBottom = rootRect.bottom - firstRect.top + 1;
+        let start = 0;
+        let end = pages.length;
+        while (ordered && start < end) {
+            const middle = Math.floor((start + end) / 2);
+            if (pages[middle].bottom <= viewTop) start = middle + 1;
+            else end = middle;
+        }
         let best = this.currentPage;
         let bestArea = 0;
-        for (const [n, p] of this._pages) {
-            const r = p.wrapper.getBoundingClientRect();
-            const overlap = Math.min(r.bottom, rootRect.bottom) - Math.max(r.top, rootRect.top);
+        for (let index = start; index < pages.length; index++) {
+            const { pageNumber, wrapper, top } = pages[index];
+            if (ordered && top >= viewBottom) break;
+            const rect = index === 0 ? firstRect : wrapper.getBoundingClientRect();
+            const overlap = Math.min(rect.bottom, rootRect.bottom) - Math.max(rect.top, rootRect.top);
             if (overlap > bestArea) {
                 bestArea = overlap;
-                best = n;
+                best = pageNumber;
             }
         }
         if (best !== this.currentPage) {

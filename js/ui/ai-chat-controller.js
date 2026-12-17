@@ -31,7 +31,7 @@ import {
   formatAIModelLabel,
 } from '../services/ai-workspace.js';
 import { STORAGE_KEYS } from '../config/constants.js';
-import { renderAssistantMarkdown } from '../services/markdown-renderer.js';
+import { createAssistantMarkdownRenderer } from '../services/markdown-renderer.js';
 
 /**
  * 创建 AI 会话控制器。
@@ -111,6 +111,9 @@ export function createAiChatController(context = {}) {
   const dirtyPersistence = new Set();
   let initializing = true;
   const sessionStreams = new Map();
+  const pendingReplyFrames = new Set();
+  let markdownMessages;
+  let renderMarkdown = createAssistantMarkdownRenderer();
   const sessionHistory = [];
   let stopWatchers = [];
   let disposed = false; // 销毁守卫标志
@@ -164,6 +167,17 @@ export function createAiChatController(context = {}) {
     state.aiProfiles.find(profile => profile.id === currentSession.value?.modelId)
     || defaultAIProfile.value);
   const isStreaming = computed(() => currentSession.value?.busy === true);
+
+  /** 复用当前消息列表的安全 HTML，兼容模板的原有两个参数。 */
+  function renderAssistantMarkdown(markdown, streaming = false) {
+    const messages = currentSession.value?.messages;
+    if (markdownMessages !== messages) {
+      markdownMessages = messages;
+      renderMarkdown = createAssistantMarkdownRenderer();
+    }
+    return renderMarkdown(markdown, streaming);
+  }
+
   const skillMenuOpen = computed(() => state.aiInputMentionOpen === true);
   const canSend = computed(() => {
     const session = currentSession.value;
@@ -635,6 +649,7 @@ export function createAiChatController(context = {}) {
    */
   function persistSessions() {
     if (disposed || isRestoringBackup()) return false;
+    for (const flush of pendingReplyFrames) flush();
     clearTimeout(sessionPersistTimer);
     sessionPersistTimer = 0;
     const saved = lsSet(
@@ -877,7 +892,32 @@ export function createAiChatController(context = {}) {
       session.title = buildSessionTitle(skillName || '普通对话', quote || query);
     }
     const controller = new AbortController();
+    let pendingContent = '';
+    let pendingThinking = '';
+    let cancelFrame = null;
+    const flushReplyFrame = () => {
+      pendingReplyFrames.delete(flushReplyFrame);
+      cancelFrame?.();
+      cancelFrame = null;
+      if (pendingThinking) reply.thinking = String(reply.thinking || '') + pendingThinking;
+      if (pendingContent) reply.content = String(reply.content || '') + pendingContent;
+      pendingContent = '';
+      pendingThinking = '';
+    };
+    const scheduleReplyFrame = () => {
+      if (cancelFrame) return;
+      pendingReplyFrames.add(flushReplyFrame);
+      if (typeof globalThis.requestAnimationFrame === 'function' && !documentRef?.hidden) {
+        const frame = globalThis.requestAnimationFrame(flushReplyFrame);
+        cancelFrame = () => globalThis.cancelAnimationFrame?.(frame);
+      } else {
+        const timer = setTimeout(flushReplyFrame, 16);
+        cancelFrame = () => clearTimeout(timer);
+      }
+    };
+    controller.signal.addEventListener('abort', flushReplyFrame, { once: true });
     const finish = () => {
+      controller.signal.removeEventListener('abort', flushReplyFrame);
       if (sessionStreams.get(session.id) === controller) {
         session.busy = false;
         sessionStreams.delete(session.id);
@@ -897,18 +937,23 @@ export function createAiChatController(context = {}) {
           reasoningEffort: profile.reasoningEffort,
           signal: controller.signal,
         })) {
-          const field = chunk.type === 'reasoning' ? 'thinking' : 'content';
-          reply[field] = String(reply[field] || '') + String(chunk.content || '');
+          if (controller.signal.aborted) break;
+          const content = String(chunk.content || '');
+          if (chunk.type === 'reasoning') pendingThinking += content;
+          else pendingContent += content;
+          scheduleReplyFrame();
           session.updatedAt = Date.now();
           schedulePersistence();
         }
+        flushReplyFrame();
         reply.streaming = false;
-        reply.interrupted = false;
+        reply.interrupted = controller.signal.aborted;
         finish();
       } catch (error) {
+        flushReplyFrame();
         reply.streaming = false;
-        reply.interrupted = error?.name === 'AbortError';
-        reply.error = error?.name === 'AbortError'
+        reply.interrupted = controller.signal.aborted || error?.name === 'AbortError';
+        reply.error = reply.interrupted
           ? ''
           : `${error?.message || error}（请检查顶部模型或设置中的连接信息）`;
         finish();
