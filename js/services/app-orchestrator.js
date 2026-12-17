@@ -250,6 +250,7 @@ export function createSyncBackupRuntime(context = {}) {
     },
     showToast: context.showToast,
     getAutoSyncInterval: () => Number(context.settingsState.sync.autoSyncInterval),
+    isRestoringBackup: context.isRestoringBackup,
   });
   const syncNow = context.safe(async (silent = false) => {
     if (context.isRestoringBackup()) return;

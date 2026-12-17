@@ -108,6 +108,8 @@ export function createAiChatController(context = {}) {
   // ───────────────────────────── 内部状态 ─────────────────────────────
 
   let sessionPersistTimer = 0;
+  const dirtyPersistence = new Set();
+  let initializing = true;
   const sessionStreams = new Map();
   const sessionHistory = [];
   let stopWatchers = [];
@@ -546,6 +548,25 @@ export function createAiChatController(context = {}) {
     }
   }
 
+  /** 保留失败写入的脏标记，直到对应数据实际写入成功。 */
+  function recordPersistenceResult(key, saved, label) {
+    if (saved === true) {
+      dirtyPersistence.delete(key);
+      return true;
+    }
+    const firstFailure = !dirtyPersistence.has(key);
+    dirtyPersistence.add(key);
+    if (firstFailure) {
+      const notify = () => showToast(`${label}保存失败，请检查本地存储后重试`);
+      if (initializing) {
+        queueMicrotask(() => { if (!disposed && dirtyPersistence.has(key)) notify(); });
+      } else {
+        notify();
+      }
+    }
+    return false;
+  }
+
   /** 统一写入模型池，并维护默认模型、查词绑定与会话模型的单一事实来源。 */
   function persistProfiles() {
     if (disposed || isRestoringBackup()) return '';
@@ -571,15 +592,17 @@ export function createAiChatController(context = {}) {
       }
     }
     if (sessionsRepaired) schedulePersistence();
-    lsSet(STORAGE_KEYS.AI_PROFILES, deepToRaw(profiles));
-    lsSetRaw(STORAGE_KEYS.AI_DEFAULT_MODEL_ID, fallbackId);
-    return fallbackId;
+    const profilesSaved = lsSet(STORAGE_KEYS.AI_PROFILES, deepToRaw(profiles));
+    const defaultSaved = lsSetRaw(STORAGE_KEYS.AI_DEFAULT_MODEL_ID, fallbackId);
+    return recordPersistenceResult(STORAGE_KEYS.AI_PROFILES,
+      profilesSaved === true && defaultSaved === true, 'AI 模型配置') ? fallbackId : '';
   }
 
   /** 持久化用户可编辑的 Skill 列表。 */
   function persistSkills() {
-    if (disposed || isRestoringBackup()) return;
-    lsSet(STORAGE_KEYS.AI_SKILLS, deepToRaw(state.aiSkills || []));
+    if (disposed || isRestoringBackup()) return false;
+    const saved = lsSet(STORAGE_KEYS.AI_SKILLS, deepToRaw(state.aiSkills || []));
+    return recordPersistenceResult(STORAGE_KEYS.AI_SKILLS, saved, 'AI 技能');
   }
 
   /** 注册 Profile、Skill 与会话工作区的持久化监听。 */
@@ -608,24 +631,33 @@ export function createAiChatController(context = {}) {
 
   /**
    * 立即把多会话工作区落盘，剥离 DOM Range 与流式临时字段。
-   * @returns {void}
+   * @returns {boolean} 会话是否写入成功。
    */
-  function flushPersistence() {
-    if (disposed || isRestoringBackup()) return; // 销毁/恢复守卫
+  function persistSessions() {
+    if (disposed || isRestoringBackup()) return false;
     clearTimeout(sessionPersistTimer);
     sessionPersistTimer = 0;
-    lsSet(
+    const saved = lsSet(
       STORAGE_KEYS.AI_CHAT_SESSIONS,
       serializeChatSessions(deepToRaw(state.chatSessions), state.activeSessionId),
     );
-    // 单向事件通知：持久化完成后通知宿主（可选）
-    if (onPersisted && typeof onPersisted === 'function') {
+    const committed = recordPersistenceResult(STORAGE_KEYS.AI_CHAT_SESSIONS, saved, 'AI 会话');
+    if (committed && !dirtyPersistence.size && typeof onPersisted === 'function') {
       try {
         onPersisted();
       } catch (error) {
         console.error('[ai-chat-controller] onPersisted callback error:', error);
       }
     }
+    return committed;
+  }
+
+  /** 冲刷会话，并重试之前失败的模型与技能写入。 */
+  function flushPersistence() {
+    if (disposed || isRestoringBackup()) return false;
+    if (dirtyPersistence.has(STORAGE_KEYS.AI_PROFILES)) persistProfiles();
+    if (dirtyPersistence.has(STORAGE_KEYS.AI_SKILLS)) persistSkills();
+    return persistSessions() && !dirtyPersistence.size;
   }
 
   /**
@@ -636,7 +668,7 @@ export function createAiChatController(context = {}) {
   function schedulePersistence() {
     if (disposed || isRestoringBackup()) return; // 销毁/恢复守卫
     clearTimeout(sessionPersistTimer);
-    sessionPersistTimer = setTimeout(flushPersistence, 300);
+    sessionPersistTimer = setTimeout(persistSessions, 300);
   }
 
   /**
@@ -1073,7 +1105,8 @@ export function createAiChatController(context = {}) {
   startWatching();
   persistProfiles();
   persistSkills();
-  flushPersistence();
+  persistSessions();
+  initializing = false;
   nextTick(() => scrollActiveSessionTabIntoView());
 
   // ───────────────────────────── 导出接口 ─────────────────────────────

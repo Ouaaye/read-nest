@@ -506,6 +506,7 @@ export function mergeRemoteIntoBooks(books, merged) {
  *   getAutoSyncInterval?: () => number,
  *   getStorageConfig?: () => {provider?: string, webdav?: Object, r2?: Object},
  *   getPassphrase?: () => string,
+ *   isRestoringBackup?: () => boolean,
  * }} options
  * @returns {{scheduleSync: () => void, syncNow: (silent?: boolean) => Promise<void>, cleanup: () => void}}
  */
@@ -522,9 +523,11 @@ export function createSyncOrchestrator(options) {
     getAutoSyncInterval,
     getStorageConfig,
     getPassphrase,
+    isRestoringBackup = () => false,
   } = options;
   let syncTimer = 0;
-  let syncing = false;
+  let syncGeneration = 0;
+  let activeSync = null;
 
   const setSyncState = (syncState) => {
     onSyncStateChange?.(syncState);
@@ -572,7 +575,7 @@ export function createSyncOrchestrator(options) {
 
   /** 防抖触发静默同步（未配置当前驱动时不做任何事） */
   function scheduleSync() {
-    if (!isConfigured()) return;
+    if (isRestoringBackup() || !isConfigured()) return;
     const interval = Number(getAutoSyncInterval?.() ?? 0);
     if (!Number.isFinite(interval) || interval <= 0) return;
     clearTimeout(syncTimer);
@@ -590,6 +593,11 @@ export function createSyncOrchestrator(options) {
    * @param {boolean} [silent=false] 静默模式下成功不弹提示
    */
   async function syncNow(silent = false) {
+    if (isRestoringBackup()) return;
+    if (activeSync) {
+      if (!silent) showToast('同步正在进行，请稍候');
+      return;
+    }
     const storageConfig = getStorageConfig?.() || {};
     const provider = resolveProvider(storageConfig);
     const { token: gistToken, gistId } = getGistConfig() || {};
@@ -601,11 +609,12 @@ export function createSyncOrchestrator(options) {
       }
       return;
     }
-    if (syncing) return;
-
-    syncing = true;
-    setSyncState('syncing');
+    const generation = ++syncGeneration;
+    const controller = new AbortController();
+    activeSync = controller;
+    const canApply = () => generation === syncGeneration && !isRestoringBackup();
     try {
+      setSyncState('syncing');
       const payload = buildSyncPayload({
         books: getBooks(),
         deviceId: getDeviceId(),
@@ -615,10 +624,15 @@ export function createSyncOrchestrator(options) {
       if (provider === 'gist') {
         merged = await syncAdapter.sync(gistToken, gistId, payload);
       } else {
-        merged = await syncEncryptedCloud(storageConfig, provider, payload);
+        merged = await syncEncryptedCloud(storageConfig, provider, payload, controller.signal, canApply);
       }
+      if (!canApply()) return;
       const changed = mergeRemoteIntoBooks(getBooks(), merged);
-      for (const book of changed) await saveBookNow(book);
+      for (const book of changed) {
+        if (!canApply()) return;
+        await saveBookNow(book);
+      }
+      if (!canApply()) return;
       onHighlightsRefresh?.();
       setSyncState('ok');
       if (!silent) {
@@ -630,10 +644,14 @@ export function createSyncOrchestrator(options) {
         }
       }
     } catch (error) {
+      if (!canApply()) return;
       setSyncState('error');
       throw error;
     } finally {
-      syncing = false;
+      if (generation === syncGeneration) {
+        activeSync = null;
+        if (isRestoringBackup()) setSyncState('idle');
+      }
     }
   }
 
@@ -646,14 +664,23 @@ export function createSyncOrchestrator(options) {
    * @param {Object} storageConfig 驱动配置。
    * @param {'webdav'|'r2'} provider 提供方。
    * @param {Object} payload 本地白名单快照。
-   * @returns {Promise<Object>} 已写回的合并快照。
+   * @param {AbortSignal} signal 当前同步的取消信号。
+   * @param {() => boolean} canApply 当前代次是否仍可写入。
+   * @returns {Promise<Object|null>} 已写回的合并快照，失效时返回 null。
    */
-  async function syncEncryptedCloud(storageConfig, provider, payload) {
+  async function syncEncryptedCloud(storageConfig, provider, payload, signal, canApply) {
     const passphrase = String(getPassphrase?.() || '');
     if (!passphrase) throw new Error('请先在设置中填写同步口令');
+    const driverOptions = {
+      fetchImpl: (url, init) => {
+        const requestSignal = AbortSignal.any([signal, init.signal]);
+        requestSignal.throwIfAborted();
+        return globalThis.fetch(url, { ...init, signal: requestSignal });
+      },
+    };
     const driver = provider === 'webdav'
-      ? createWebDavSyncDriver()
-      : createR2SyncDriver();
+      ? createWebDavSyncDriver(driverOptions)
+      : createR2SyncDriver(driverOptions);
     const target = storageConfig[provider];
     if (!driver.isConfigured?.(target)) {
       throw new Error(provider === 'webdav'
@@ -690,8 +717,10 @@ export function createSyncOrchestrator(options) {
 
     let remote = null;
     let created = false;
+    if (!canApply()) return null;
     try {
       const envelope = await driver.read(target);
+      if (!canApply()) return null;
       if (!isSyncEnvelope(envelope)) {
         throw new StorageDriverError(
           STORAGE_DRIVER_ERRORS.INVALID_ENVELOPE,
@@ -704,11 +733,16 @@ export function createSyncOrchestrator(options) {
       created = true;
     }
 
+    if (!canApply()) return null;
     const merged = remote
       ? await mergeSyncPayloads(localPayload, remote)
       : await attachSyncLineage(payload, { parentHash: null });
     merged.lastSyncedAt = new Date().toISOString();
-    await driver.write(target, await encryptSyncPayload(merged, passphrase));
+    if (!canApply()) return null;
+    const envelope = await encryptSyncPayload(merged, passphrase);
+    if (!canApply()) return null;
+    await driver.write(target, envelope);
+    if (!canApply()) return null;
     if (merged.syncLineage) lineageMemo.write(merged.syncLineage);
 
     if (created) {
@@ -720,6 +754,13 @@ export function createSyncOrchestrator(options) {
   function cleanup() {
     clearTimeout(syncTimer);
     syncTimer = 0;
+    syncGeneration += 1;
+    const controller = activeSync;
+    activeSync = null;
+    if (controller) {
+      controller.abort();
+      setSyncState('idle');
+    }
   }
 
   return { scheduleSync, syncNow, cleanup };

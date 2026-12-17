@@ -247,34 +247,35 @@ export function createReaderNotesController(context = {}) {
     return true;
   }
 
-  async function persist(book) {
-    if (!book) return;
-    try { await saveBookNow(book); scheduleSync(); }
-    catch (error) { showToast(`保存失败：${error?.message || error}`); }
-  }
-
   /**
    * 笔记逐条落盘：桌面态走 notes 门面（先写新笔记再墓碑被吸收条目），
-   * 网页态沿用整书 saveBookNow。门面失败只告警，不伪装成功，也不回退去写 IndexedDB。
+   * 网页态沿用整书 saveBookNow。桌面逐条确认，用于部分失败时恢复未提交条目。
    *
    * @param {Object} book 当前书籍。
-   * @param {Array<{type: 'save'|'remove', note?: Object, noteId?: string}>} writes 逐条写计划。
-   * @returns {Promise<void>}
+   * @param {Array<{type: 'save'|'remove', note?: Object, noteId?: string, committed?: boolean}>} writes 逐条写计划。
+   * @returns {Promise<boolean>} 本次写计划是否完整提交。
    */
   async function persistNoteWrites(book, writes = []) {
-    if (!usesDesktopVault()) { await persist(book); return; }
-    const pending = writes.filter(write => write && (write.type === 'remove' ? write.noteId : write.note));
-    if (!pending.length) return;
     try {
-      const writer = await loadVaultNoteWriter();
-      for (const write of pending) {
-        if (write.type === 'remove') await writer.remove(book, write.noteId);
-        else await writer.save(book, write.note);
+      if (usesDesktopVault()) {
+        const writer = await loadVaultNoteWriter();
+        for (const write of writes) {
+          if (write.type === 'remove' && !write.noteId) throw new Error('要删除的笔记缺少金库笔记 ID');
+          const receipt = write.type === 'remove'
+            ? await writer.remove(book, write.noteId)
+            : await writer.save(book, write.note);
+          if (receipt === false || receipt?.ok === false) throw new Error('金库未确认笔记写入');
+          write.committed = true;
+        }
+      } else if (await saveBookNow(book) === false) {
+        throw new Error('笔记写入未完成');
       }
-      scheduleSync();
     } catch (error) {
       showToast(`保存失败：${error?.message || error}`);
+      return false;
     }
+    scheduleSync();
+    return true;
   }
 
   function showSelection(selection) {
@@ -410,6 +411,7 @@ export function createReaderNotesController(context = {}) {
     };
     if (lockingCfi) note.cfi = lockingCfi;
     try {
+      let notesBefore = book.notes || [];
       // 本次操作中被吸收/墓碑化的旧条目；桌面态需要把它们逐条写成金库墓碑。
       const removedNotes = [];
       if (pdf) {
@@ -417,9 +419,11 @@ export function createReaderNotesController(context = {}) {
         note.rects = selection.rawData?.rects?.length ? selection.rawData.rects : [selection.rawData?.normalized].filter(Boolean);
         const replaced = notesOf(book).filter(old => old.pageNumber === note.pageNumber && rectsOverlap(old.rects || [], note.rects));
         note.comment = [...new Set([comment, ...replaced.map(old => old.comment)].map(v => String(v || '').trim()).filter(Boolean))].join('\n\n');
-        replaced.forEach(old => { old.isDeleted = true; old.updatedAt = now; });
+        const replacedIds = new Set(replaced.map(old => old.id));
         removedNotes.push(...replaced);
-        book.notes ||= []; book.notes.push(note);
+        book.notes = notesBefore.map(old => replacedIds.has(old?.id)
+          ? { ...old, isDeleted: true, updatedAt: now } : old);
+        book.notes.push(note);
       } else if (lockingCfi) {
         const view = engine?._view;
         if (!view || typeof view.resolveCFI !== 'function' || !selection.range) {
@@ -486,6 +490,7 @@ export function createReaderNotesController(context = {}) {
           if (typeof mergedCfi !== 'string' || !mergedCfi.trim()) throw new Error('无法生成合并划线的 EPUB 定位');
           merged.cfi = mergedCfi;
         }
+        notesBefore = live;
         book.notes = result.mergedNotes;
         removedNotes.push(...result.absorbedNotes);
       } else if (validRange(note)) {
@@ -506,13 +511,30 @@ export function createReaderNotesController(context = {}) {
       if (lockingCfi && !String(saved.cfi || '').trim()) saved.cfi = lockingCfi;
       refreshHighlights();
       // 先写合并后的新笔记，再把被吸收旧条目写成墓碑；中途失败时宁留旧墓碑也不丢新划线。
-      const writes = [{ type: 'save', note: saved }];
+      const save = { type: 'save', note: saved };
+      const writes = [save];
+      const removals = new Map();
       for (const removed of removedNotes) {
         if (typeof removed?.vaultNoteId === 'string' && removed.vaultNoteId) {
-          writes.push({ type: 'remove', noteId: removed.vaultNoteId });
+          const remove = { type: 'remove', noteId: removed.vaultNoteId };
+          writes.push(remove);
+          removals.set(removed.id, remove);
         }
       }
-      await persistNoteWrites(book, writes);
+      const optimisticNotes = book.notes;
+      if (!await persistNoteWrites(book, writes)) {
+        const optimisticById = new Map(optimisticNotes.filter(Boolean).map(item => [item.id, item]));
+        const removedIds = new Set(removedNotes.map(item => item.id));
+        const restore = new Map(notesBefore.filter(item => removedIds.has(item?.id) && !removals.get(item.id)?.committed)
+          .map(item => [item.id, item]));
+        book.notes = book.notes.map(item => {
+          if (!item || optimisticById.get(item.id) !== item) return item;
+          if (item.id === saved.id && !save.committed) return null;
+          return restore.get(item.id) || item;
+        }).filter(item => item !== null);
+        refreshHighlights();
+        return null;
+      }
       return saved;
     } catch (error) {
       if (error?.code === 'CFI_RESOLVE_TIMEOUT') console.warn('[reader-notes] 划线已安全熔断', error);
@@ -537,25 +559,25 @@ export function createReaderNotesController(context = {}) {
     return next;
   }
 
-  /** 在活跃笔记集合中原地覆写字段，并强制刷新 updatedAt 毫秒时间戳。 */
-  function patchNoteInPlace(noteOrId, patch = {}) {
+  /** 更新活跃笔记，写入失败时恢复本次替换的条目。 */
+  async function saveNotePatch(noteOrId, patch = {}) {
     const book = bookNow(); const id = noteIdOf(noteOrId);
     const fields = normalizeNotePatch(patch);
     if (!book || !id || !Object.keys(fields).length) return null;
+    const index = (book.notes || []).findIndex(note => note.id === id && !note.isDeleted);
+    if (index < 0) return null;
+    const previous = book.notes[index];
     const now = Date.now();
-    const updated = (book.notes || []).find(note => note.id === id && !note.isDeleted) || null;
-    if (!updated) return null;
-    Object.assign(updated, fields, { updatedAt: now });
+    book.notes[index] = { ...previous, ...fields, updatedAt: now };
+    const updated = book.notes[index];
     book.updatedAt = now;
-    return updated;
-  }
-
-  /** 原位更新 + 同步高亮重绘 + 持久化调度；不依赖正文选区是否折叠。 */
-  async function saveNotePatch(noteOrId, patch = {}) {
-    const updated = patchNoteInPlace(noteOrId, patch);
-    if (!updated) return null;
     refreshHighlights({ immediate: true });
-    await persistNoteWrites(bookNow(), [{ type: 'save', note: updated }]);
+    if (!await persistNoteWrites(book, [{ type: 'save', note: updated }])) {
+      const currentIndex = book.notes.indexOf(updated);
+      if (currentIndex !== -1) book.notes[currentIndex] = previous;
+      refreshHighlights({ immediate: true });
+      return null;
+    }
     return updated;
   }
 
@@ -569,14 +591,21 @@ export function createReaderNotesController(context = {}) {
   async function deleteNote(noteOrId) {
     const book = bookNow(); const id = noteIdOf(noteOrId);
     if (!book || !id) return false;
-    const now = Date.now(); let deleted = false; let tombstone = null;
-    book.notes = (book.notes || []).map(note => {
-      if (note.id !== id || note.isDeleted) return note;
-      deleted = true; tombstone = { ...note, isDeleted: true, updatedAt: now }; return tombstone;
-    });
-    if (!deleted) return false;
-    book.updatedAt = now; getToolbar()?.hide?.(); refreshHighlights();
-    await persistNoteWrites(book, [{ type: 'remove', noteId: tombstone?.vaultNoteId }]);
+    const index = (book.notes || []).findIndex(note => note.id === id && !note.isDeleted);
+    if (index < 0) return false;
+    const previous = book.notes[index];
+    const now = Date.now();
+    book.notes[index] = { ...previous, isDeleted: true, updatedAt: now };
+    const tombstone = book.notes[index];
+    book.updatedAt = now;
+    refreshHighlights();
+    if (!await persistNoteWrites(book, [{ type: 'remove', noteId: previous.vaultNoteId }])) {
+      const currentIndex = book.notes.indexOf(tombstone);
+      if (currentIndex !== -1) book.notes[currentIndex] = previous;
+      refreshHighlights();
+      return false;
+    }
+    getToolbar()?.hide?.();
     return true;
   }
 
@@ -630,7 +659,7 @@ export function createReaderNotesController(context = {}) {
     return result;
   }
 
-  function openFloatingNoteEditor(note, rect) {
+  function openFloatingNoteEditor(note, rect, draft = note?.comment) {
     const toolbar = getToolbar();
     if (!toolbar || !note) return false;
     const fallback = typeof window !== 'undefined'
@@ -638,10 +667,10 @@ export function createReaderNotesController(context = {}) {
       : { left: 200, top: 120, width: 420, height: 200 };
     const position = rect && (rect.width || rect.height) ? rect : fallback;
     Object.assign(selectionMenu, {
-      show: true, isWritingNote: true, editingNoteId: note.id, noteDraft: String(note.comment || ''),
+      show: true, isWritingNote: true, editingNoteId: note.id, noteDraft: String(draft || ''),
       color: note.color || DEFAULT_COLOR, styleType: note.styleType || DEFAULT_STYLE, cfi: String(note.cfi || ''),
     });
-    toolbar.showCommentEditor?.({ rect: position, comment: note.comment || '', quote: note.quote || '',
+    toolbar.showCommentEditor?.({ rect: position, comment: draft || '', quote: note.quote || '',
       color: note.color || DEFAULT_COLOR, style: note.styleType || DEFAULT_STYLE, noteId: note.id });
     return true;
   }
@@ -654,6 +683,7 @@ export function createReaderNotesController(context = {}) {
       })
       : await upsertHighlightOrNote({ selection: activeSelection, cfi: activeSelection?.cfi || selectionMenu.cfi, color: selectionMenu.color || DEFAULT_COLOR,
         style: selectionMenu.styleType || DEFAULT_STYLE, comment: notice });
+    if (!updated) return null;
     Object.assign(selectionMenu, { show: false, isWritingNote: false, editingNoteId: null, noteDraft: '' });
     getToolbar()?.hide?.();
     return updated;
@@ -663,7 +693,7 @@ export function createReaderNotesController(context = {}) {
     const id = selectionMenu.editingNoteId;
     if (!id) return false;
     const result = await deleteNote(id);
-    Object.assign(selectionMenu, { show: false, isWritingNote: false, editingNoteId: null, noteDraft: '' });
+    if (result) Object.assign(selectionMenu, { show: false, isWritingNote: false, editingNoteId: null, noteDraft: '' });
     return result;
   }
 
@@ -789,8 +819,8 @@ export function createReaderNotesController(context = {}) {
     const editor = state.readerComment; const book = bookNow();
     if (!book || book.id !== editor.bookId) return closeReaderComment();
     if (!getNote(editor.noteId, book)) return closeReaderComment();
-    await saveNoteComment(editor.noteId, String(editor.draft || '').trim());
-    closeReaderComment();
+    const updated = await saveNoteComment(editor.noteId, String(editor.draft || '').trim());
+    if (updated && state.readerComment === editor) closeReaderComment();
   }
 
   async function handleToolbarAction(action) {
@@ -809,13 +839,16 @@ export function createReaderNotesController(context = {}) {
         const selection = action.selection || activeSelection;
         const noteId = action.noteId || selection?.noteId;
         if (noteId) {
+          const book = bookNow();
+          const draft = action.comment ?? action.text;
           // 双读兼容：comment/styleType 为新契约字段，text/style 保留旧调用方。
-          await saveNotePatch(noteId, {
-            comment: action.comment ?? action.text,
+          const updated = await saveNotePatch(noteId, {
+            comment: draft,
             color: action.color,
             styleType: action.styleType ?? action.style,
           });
-          showToast('想法已更新');
+          if (updated) showToast('想法已更新');
+          else if (bookNow() === book) openFloatingNoteEditor(getNote(noteId, book), selection?.rect, draft);
         }
         else {
           const note = await upsertHighlightOrNote({

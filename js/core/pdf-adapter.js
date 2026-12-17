@@ -52,7 +52,7 @@ export const PDFJS_CDN_CANDIDATES = Object.freeze([
 ]);
 
 /** 适配器支持的事件名。 */
-export const PDF_ADAPTER_EVENTS = Object.freeze(['relocate', 'select', 'load', 'rendered', 'note-click']);
+export const PDF_ADAPTER_EVENTS = Object.freeze(['relocate', 'select', 'load', 'rendered', 'note-click', 'error']);
 
 const DEFAULT_OPTIONS = Object.freeze({
     mode: 'scroll',          // 'scroll' 多页连续滚动 | 'single' 单页翻页
@@ -397,7 +397,7 @@ export class PdfAdapter {
 
     /**
      * 订阅事件。
-     * @param {'relocate'|'select'|'load'|'rendered'} eventName
+     * @param {'relocate'|'select'|'load'|'rendered'|'note-click'|'error'} eventName
      * @param {Function} handler
      * @returns {void}
      */
@@ -639,6 +639,7 @@ export class PdfAdapter {
         } catch (err) {
             if (err?.name === 'RenderingCancelledException' || token !== page.token) return;
             console.error(`[PdfAdapter] 第 ${n} 页渲染失败`, err);
+            this._emit('error', { pageNumber: n, error: err });
         }
     }
 
