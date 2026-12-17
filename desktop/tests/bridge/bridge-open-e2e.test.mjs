@@ -365,6 +365,8 @@ test('bridge open 四场景与样例契约', async (t) => {
     assert.equal(runtime.opened.length, 1);
     assert.equal(runtime.opened[0].recordId, firstReceipt.result.recordId);
     assert.equal(runtime.tickets[0].mode, 'importAndOpen');
+    // R051 契约随动：票据绑定 Main 实读原书摘要。
+    assert.equal(runtime.tickets[0].expectedSha256, sourceSha256);
     assert.equal(Object.prototype.hasOwnProperty.call(runtime.tickets[0], 'root'), false);
     assert.equal(JSON.stringify(firstReceipt).includes(sourceDir), false, '回执不得泄漏源根绝对路径');
     const record = store.readRecord(firstReceipt.result.recordId);

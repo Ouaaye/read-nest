@@ -197,7 +197,11 @@ function createBridgeOpenAction({
 
         let probe;
         try {
-            probe = await importFlow.startImport({ sourceToken: registered.sourceToken, intent: 'open' });
+            probe = await importFlow.startImport({
+                sourceToken: registered.sourceToken,
+                intent: 'open',
+                expectedSourceSha256: request.source.expectedSha256,
+            });
         } catch (error) {
             const failure = describeActionResult(error, 'probe');
             return { status: 'failed', code: failure.error.code, committed: failure.committed };
@@ -210,8 +214,8 @@ function createBridgeOpenAction({
             sourceToken: registered.sourceToken,
             displayName: registered.source.fileName,
             format: request.source.format,
+            expectedSha256: mode === 'openExisting' ? parseVersionId(probe.versionId).sourceSha256 : probe.newSourceSha256,
         };
-        if (request.source.expectedSha256 !== undefined) ticket.expectedSha256 = request.source.expectedSha256;
         if (mode === 'openExisting') {
             ticket.recordId = probe.recordId;
             ticket.versionId = probe.versionId;
@@ -292,9 +296,19 @@ function createBridgeWishAction({ store, vaultFs, sourceRegistry, importFlow, wi
 
         const { sourceToken, source } = registered;
         try {
-            let receipt = await importFlow.startImport({ sourceToken, intent: 'addWish' });
+            let receipt = await importFlow.startImport({
+                sourceToken,
+                intent: 'addWish',
+                expectedSourceSha256: request.source.expectedSha256,
+            });
             if (receipt.result === 'needs-parse') {
-                const hosted = await wishInRenderer({ requestId, sourceToken, displayName: source.fileName, format: request.source.format });
+                const hosted = await wishInRenderer({
+                    requestId,
+                    sourceToken,
+                    displayName: source.fileName,
+                    format: request.source.format,
+                    expectedSha256: receipt.newSourceSha256,
+                });
                 if (hosted?.wishConflict) {
                     return { status: 'rejected', code: BRIDGE_ERROR_CODES.WISH_VERSION_CONFLICT, committed: 'uncommitted' };
                 }

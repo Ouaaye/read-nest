@@ -13,7 +13,7 @@
 
 const nodeFs = require('node:fs');
 const path = require('node:path');
-const { createHash } = require('node:crypto');
+const { createHash, randomUUID } = require('node:crypto');
 
 const { VAULT_ERROR_CODES } = require('./vault-errors.cjs');
 
@@ -54,6 +54,61 @@ function reject(code, message, detail = {}) {
 }
 
 /**
+ * 独占移走已检查的锁实例。旧 owner 内容决定首个接管位，含令牌的新 owner 有独立接管位。
+ * 已死接管者的记录决定下一个接管位，进程中途退出后可继续接管。
+ * @param {{fs: Object, lockDir: string, observedOwner: string, isProcessAlive: Function, token: string}} options 接管依赖。
+ * @returns {void} 成功后原锁路径可重新竞争创建。
+ * @throws {Error} 实例变化、接管位被占或文件系统操作失败时拒绝接管。
+ */
+function isolateStaleLock({ fs, lockDir, observedOwner, isProcessAlive, token }) {
+    const ownerPath = path.join(lockDir, OWNER_FILE);
+    const candidate = `${lockDir}.claim-${token}`;
+    const isolatedDir = `${lockDir}.stale-${token}`;
+    const claim = JSON.stringify({ pid: process.pid, token });
+    const assertObservedOwner = () => {
+        if (fs.readFileSync(ownerPath, 'utf8') !== observedOwner) {
+            throw Object.assign(new Error('金库锁实例已变化。'), { code: 'EEXIST' });
+        }
+    };
+    fs.writeFileSync(candidate, claim, { encoding: 'utf8', flag: 'wx' });
+    let claimPath;
+    let claimed = false;
+    let isolated = false;
+    try {
+        let predecessor = observedOwner;
+        while (!claimed) {
+            assertObservedOwner();
+            const key = createHash('sha256').update(predecessor).digest('hex');
+            claimPath = path.join(lockDir, `takeover-${key}`);
+            try {
+                fs.linkSync(candidate, claimPath);
+                claimed = true;
+            } catch (error) {
+                if (error?.code !== 'EEXIST') throw error;
+                predecessor = fs.readFileSync(claimPath, 'utf8');
+                const previousClaim = JSON.parse(predecessor);
+                if (!Number.isSafeInteger(previousClaim?.pid) || previousClaim.pid <= 0
+                    || previousClaim.pid === process.pid || isProcessAlive(previousClaim.pid)) throw error;
+            }
+        }
+        assertObservedOwner();
+        fs.renameSync(lockDir, isolatedDir);
+        isolated = true;
+    } finally {
+        try {
+            fs.unlinkSync(candidate);
+            if (isolated) {
+                fs.rmSync(isolatedDir, { recursive: true, force: true });
+            } else if (claimed && fs.readFileSync(claimPath, 'utf8') === claim) {
+                fs.unlinkSync(claimPath);
+            }
+        } catch (error) {
+            console.error(`[vault-lock] 清理接管临时项失败：${lockDir}`, error);
+        }
+    }
+}
+
+/**
  * 获取金库写锁。
  * @param {{appDataRoot: string, vaultRoot: string, fs?: Object, now?: Function, isProcessAlive?: Function}} options 依赖。
  * @returns {{ok: true, lockDir: string, staleRecovered: boolean, release: Function}|{ok: false, code: string, message: string, detail: Object}} 结果。
@@ -73,6 +128,7 @@ function acquireVaultLock({
     }
 
     const lockDir = path.join(locksDir, lockDirName(vaultRoot));
+    const token = randomUUID();
     let staleRecovered = false;
 
     try {
@@ -82,9 +138,11 @@ function acquireVaultLock({
             return reject(VAULT_ERROR_CODES.VAULT_LOCKED, '无法创建金库锁。', { fsCode: error?.code || null });
         }
         const ownerPath = path.join(lockDir, OWNER_FILE);
+        let observedOwner;
         let owner;
         try {
-            owner = JSON.parse(fs.readFileSync(ownerPath, 'utf8'));
+            observedOwner = fs.readFileSync(ownerPath, 'utf8');
+            owner = JSON.parse(observedOwner);
         } catch {
             return reject(VAULT_ERROR_CODES.VAULT_LOCKED, '金库锁持有者信息不可读，拒绝接管。', { lockDir });
         }
@@ -95,19 +153,20 @@ function acquireVaultLock({
         if (isProcessAlive(owner?.pid)) {
             return reject(VAULT_ERROR_CODES.VAULT_LOCKED, '金库正被另一个进程写入。', { lockDir, pid: owner?.pid });
         }
-        console.error(`[vault-lock] 接管已死进程 ${owner?.pid} 留下的锁：${lockDir}`);
-        staleRecovered = true;
         try {
-            fs.rmSync(lockDir, { recursive: true, force: true });
+            isolateStaleLock({ fs, lockDir, observedOwner, isProcessAlive, token });
             fs.mkdirSync(lockDir, { recursive: false });
+            staleRecovered = true;
+            console.error(`[vault-lock] 接管已死进程 ${owner?.pid} 留下的锁：${lockDir}`);
         } catch (retryError) {
             return reject(VAULT_ERROR_CODES.VAULT_LOCKED, '接管陈旧金库锁失败。', { lockDir, fsCode: retryError?.code || null });
         }
     }
 
-    const owner = { pid: process.pid, vaultRoot, acquiredAt: now() };
+    const ownerPath = path.join(lockDir, OWNER_FILE);
+    const owner = { pid: process.pid, vaultRoot, acquiredAt: now(), token };
     try {
-        fs.writeFileSync(path.join(lockDir, OWNER_FILE), `${JSON.stringify(owner, null, 2)}\n`, 'utf8');
+        fs.writeFileSync(ownerPath, `${JSON.stringify(owner, null, 2)}\n`, 'utf8');
     } catch (error) {
         fs.rmSync(lockDir, { recursive: true, force: true });
         return reject(VAULT_ERROR_CODES.VAULT_LOCKED, '无法写入金库锁持有者信息。', { fsCode: error?.code || null });
@@ -119,9 +178,11 @@ function acquireVaultLock({
         staleRecovered,
         release: () => {
             try {
+                if (JSON.parse(fs.readFileSync(ownerPath, 'utf8'))?.token !== token) return 'failed:owner-mismatch';
                 fs.rmSync(lockDir, { recursive: true, force: true });
                 return 'released';
             } catch (error) {
+                if (error?.code === 'ENOENT' && !fs.existsSync(lockDir)) return 'released';
                 console.error(`[vault-lock] 释放锁失败：${lockDir}`, error);
                 return `failed:${error?.code || 'unknown'}`;
             }

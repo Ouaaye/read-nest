@@ -11,7 +11,7 @@ import path from 'node:path';
 import vm from 'node:vm';
 import { createRequire } from 'node:module';
 import { createBridgeWishHost } from '../../src/renderer/bridge-wish-host.mjs';
-import { buildVaultParsePayload } from '../../src/renderer/vault-bookshelf.mjs';
+import { buildBoundBridgeParse } from '../../src/renderer/bridge-open-host.mjs';
 import { deepToRaw } from '../../../js/utils/raw.js';
 
 const require = createRequire(import.meta.url);
@@ -165,7 +165,8 @@ async function makeFixture(t, { coldWake = true, cancelReplyFails = false } = {}
                 receipt = await importFlow.startImport({
                     sourceToken: ticket.sourceToken,
                     intent: 'open',
-                    parse: await buildVaultParsePayload(parsed, file, deepToRaw),
+                    // R051 契约随动：开书桩沿用 Renderer 解析字节摘要载荷。
+                    parse: await buildBoundBridgeParse(parsed, file, ticket.expectedSha256, deepToRaw),
                 });
             } else {
                 receipt = { result: 'already-exists', recordId: ticket.recordId, versionId: ticket.versionId };
@@ -228,6 +229,8 @@ test('冷启动首次入想读，无开书、进度、日志或窗口动作；�
     assert.deepEqual(f.calls.window, []);
     assert.equal(f.window.isVisible(), false);
     assert.equal(Object.hasOwn(f.calls.wishTickets[0], 'root'), false);
+    // R051 契约随动：addWish 票据也携带绑定的原书摘要。
+    assert.equal(f.calls.wishTickets[0].expectedSha256, sha256Hex(Buffer.from('epub:潮声')));
 
     const bytes = fs.readFileSync(f.receiptPath(id));
     const revision = f.store.currentRevision();

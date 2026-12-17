@@ -146,6 +146,8 @@ test('expectedSha256 可省略，缺省不等于非法', () => {
     delete value.source.expectedSha256;
     const checked = envelope.validateRequestEnvelope(value);
     assert.equal(checked.ok, true);
+    // R051 契约随动：缺省不在信封层补值，由 Main 首次探测绑定。
+    assert.equal(Object.hasOwn(checked.value.source, 'expectedSha256'), false);
 });
 
 test('非对象载荷（含数组与 null）按畸形拒绝', () => {

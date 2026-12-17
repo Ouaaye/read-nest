@@ -369,28 +369,37 @@ export function createReaderLifecycleManager(options = {}) {
     return false;
   }
 
-  async function restoreInitialLocation(initialLocation, route) {
+  /** 恢复开书定位，有 PDF 存档页码回落时返回原页与落点供界面提示。 */
+  async function restoreInitialLocation(initialLocation, route, meta) {
     if (initialLocation?.note) {
-      return goToNote(initialLocation.note);
+      await goToNote(initialLocation.note);
+      return null;
     }
 
     const requestedChapter = initialLocation?.chapterIndex ?? initialLocation?.chapter;
     if (Number.isSafeInteger(requestedChapter)) {
       const chapterIndex = Math.max(0, requestedChapter);
-      return route.engineType === ENGINE_TYPES.PDF
+      await (route.engineType === ENGINE_TYPES.PDF
         ? goTo({ page: chapterIndex + 1 })
-        : goTo({ chapterIndex });
+        : goTo({ chapterIndex }));
+      return null;
     }
 
-    if (route.engineType === ENGINE_TYPES.PDF && Number(activeBook?.lastPage) > 1) {
-      return goTo({ page: Number(activeBook.lastPage) });
+    const savedPage = Number(activeBook?.lastPage);
+    if (route.engineType === ENGINE_TYPES.PDF && Number.isSafeInteger(savedPage) && savedPage > 1) {
+      const numPages = meta?.numPages;
+      if (Number.isSafeInteger(numPages) && numPages > 0 && savedPage > numPages) {
+        await goTo({ page: numPages });
+        return { savedPage, restoredPage: numPages };
+      }
+      await goTo({ page: savedPage });
     }
 
     if (route.engineType === ENGINE_TYPES.FOLIATE && !activeAdapter.getCurrentLocation?.()) {
-      return goTo({ chapterIndex: Math.max(0, Number(activeBook?.currentChapter) || 0) });
+      await goTo({ chapterIndex: Math.max(0, Number(activeBook?.currentChapter) || 0) });
     }
 
-    return false;
+    return null;
   }
 
   function detachActiveEngine() {
@@ -527,14 +536,14 @@ export function createReaderLifecycleManager(options = {}) {
         adapter.setFinished?.(book.isFinished === true || book.readingStatus === 'finished');
       }
       applyTheme(getThemeConfig());
-      await restoreInitialLocation(initialLocation, route);
+      const pageFallback = await restoreInitialLocation(initialLocation, route, meta);
 
       if (loadGeneration !== generation || activeAdapter !== adapter
         || requestId !== loadRequestSequence) {
         throw createManagerError('LOAD_CANCELLED', '阅读引擎加载已被新的会话取代。');
       }
 
-      return { adapter, book, route: { ...route }, meta: meta || {} };
+      return { adapter, book, route: { ...route }, meta: meta || {}, ...(pageFallback && { pageFallback }) };
     } catch (error) {
       const cancelled = requestId !== loadRequestSequence
         || error?.code === 'LOAD_CANCELLED';

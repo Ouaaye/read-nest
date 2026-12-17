@@ -11,6 +11,7 @@
  */
 
 import { loadVaultBooks, buildVaultParsePayload } from './vault-bookshelf.mjs';
+import { sha256BookBlob } from '../../../js/core/file-importer.js';
 
 const READ_CHUNK_BYTES = 8 * 1024 * 1024;
 
@@ -57,6 +58,24 @@ async function readRegisteredSource(vault, sourceToken, fileName) {
         offset += bytes.length;
     }
     return new File(chunks, fileName);
+}
+
+/**
+ * 计算参与解析的原书摘要并绑定解析载荷。复用 EPUB 载荷中已针对同一 File 计算的摘要。
+ * @param {Object} parsed 已完成的解析结果。
+ * @param {File} file 实际参与解析的原书字节。
+ * @param {string} expectedSha256 Main 探测后下发的摘要。
+ * @param {Function} deepToRaw IPC 快照函数。
+ * @returns {Promise<Object>} 带实算原书摘要的解析载荷。
+ * @throws {Error} 摘要失配时拒绝导入。
+ */
+export async function buildBoundBridgeParse(parsed, file, expectedSha256, deepToRaw) {
+    const parse = await buildVaultParsePayload(parsed, file, deepToRaw);
+    const sourceSha256 = parse.sourceSha256 ?? await sha256BookBlob(file);
+    if (sourceSha256 !== expectedSha256) {
+        throw Object.assign(new Error('书源已变化，请重新从书架发送。'), { code: 'source-changed' });
+    }
+    return { ...parse, sourceSha256 };
 }
 
 /**
@@ -137,13 +156,14 @@ export function createBridgeOpenHost({
 
         let receipt;
         try {
+            const parse = await buildBoundBridgeParse(parsed, file, ticket.expectedSha256, deepToRaw);
             receipt = unwrap(await vault.import({
                 sourceToken: ticket.sourceToken,
                 intent: 'open',
-                parse: await buildVaultParsePayload(parsed, file, deepToRaw),
+                parse,
             }));
         } catch (error) {
-            return { error: { code: error?.code || 'import-failed', message: error?.message || '导入未提交。', stage: 'import' } };
+            return { error: { code: error?.code || 'import-failed', message: error?.message || '导入未提交。', stage: 'import', notCommitted: error?.code === 'source-changed' } };
         }
 
         if (receipt.result === 'conflict') {

@@ -659,6 +659,10 @@ export function createReaderActions(options = {}) {
         scheduleSave(book);
         await lifecycleManager.setFinished(false);
         sessionController.startReadingSession();
+        if (result.pageFallback) {
+          const { savedPage, restoredPage } = result.pageFallback;
+          showToast(`保存的第 ${savedPage} 页已超出当前 PDF 页数，已恢复到末页（第 ${restoredPage} 页）。`, 4500);
+        }
         return true;
       } catch (error) {
         await closeReader().catch(() => {});

@@ -3,7 +3,7 @@
  * @description 接收 Main 的书源令牌，读取并解析原书，经金库 IPC 提交想读导入。
  * 返回导入回执、冲突或分阶段错误。冲突时自动释放确认项，整个流程不触发 UI。
  */
-import { buildVaultParsePayload } from './vault-bookshelf.mjs';
+import { buildBoundBridgeParse } from './bridge-open-host.mjs';
 
 const READ_CHUNK_BYTES = 8 * 1024 * 1024;
 
@@ -73,7 +73,7 @@ export function createBridgeWishHost({ vault, parseBookFile, deepToRaw }) {
             const file = await readRegisteredSource(vault, ticket.sourceToken, fileName);
             const parsed = await parseBookFile(file);
             if (typeof parsed?.format !== 'string') throw new Error('解析器未给出受支持的格式。');
-            parse = await buildVaultParsePayload(parsed, file, deepToRaw);
+            parse = await buildBoundBridgeParse(parsed, file, ticket.expectedSha256, deepToRaw);
         } catch (error) {
             return { error: { code: error?.code || 'parse-failed', message: error?.message || '解析书源失败。', stage: 'parse', notCommitted: true } };
         }
@@ -82,7 +82,7 @@ export function createBridgeWishHost({ vault, parseBookFile, deepToRaw }) {
         try {
             receipt = unwrap(await vault.import({ sourceToken: ticket.sourceToken, intent: 'addWish', parse }));
         } catch (error) {
-            return { error: { code: error?.code || 'import-failed', message: error?.message || '导入失败。', stage: 'import' } };
+            return { error: { code: error?.code || 'import-failed', message: error?.message || '导入失败。', stage: 'import', notCommitted: error?.code === 'source-changed' } };
         }
 
         if (receipt?.result === 'conflict') {

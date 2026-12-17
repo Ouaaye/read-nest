@@ -66,22 +66,35 @@ function formatHintOf(fileName) {
 }
 
 /**
- * 复核 EPUB 净化产物绑定的原书摘要，再对实收阅读字节计算摘要。
+ * 核对桥接探测或解析载荷绑定的原书摘要。普通非 EPUB 导入可以省略。
+ * @param {string|undefined} expectedSha256 探测或解析绑定的摘要。
+ * @param {string} actualSha256 Main 实读的摘要。
+ * @throws {Error} 摘要无效或不相符时在任何导入写入前拒绝。
+ */
+function assertSourceDigest(expectedSha256, actualSha256) {
+    if (expectedSha256 === undefined) return;
+    if (typeof expectedSha256 !== 'string' || !/^[a-f0-9]{64}$/.test(expectedSha256)) {
+        throw createVaultError(VAULT_ERROR_CODES.PARSE_FAILED, '解析载荷的原书摘要无效。');
+    }
+    if (expectedSha256 !== actualSha256) {
+        const error = createVaultError(VAULT_ERROR_CODES.SOURCE_CHANGED, '实读书源与绑定摘要不一致，拒绝导入。', {
+            expectedSha256,
+            actualSha256,
+        });
+        error.notCommitted = true;
+        throw error;
+    }
+}
+
+/**
+ * 对实收 EPUB 净化阅读字节计算摘要。
  * @param {Object|undefined} parse 渲染侧解析载荷。
- * @param {string} sourceSha256 Main 当前实读的原书摘要。
  * @returns {{sha256: string}|undefined} 可选阅读副本摘要，仅用于净化副本重开校验。
  */
-function digestReaderCopy(parse, sourceSha256) {
+function digestReaderCopy(parse) {
     if (parse?.format !== 'epub') return undefined;
-    if (!types.isUint8Array(parse.readerFile) || !parse.readerFile.byteLength
-        || typeof parse.sourceSha256 !== 'string' || !/^[a-f0-9]{64}$/.test(parse.sourceSha256)) {
+    if (!types.isUint8Array(parse.readerFile) || !parse.readerFile.byteLength || parse.sourceSha256 === undefined) {
         throw createVaultError(VAULT_ERROR_CODES.PARSE_FAILED, 'EPUB 解析缺少净化阅读副本或原书摘要。');
-    }
-    if (parse.sourceSha256 !== sourceSha256) {
-        throw createVaultError(VAULT_ERROR_CODES.SOURCE_CHANGED, '源文件在解析期间发生变化，拒绝导入。', {
-            expectedSha256: parse.sourceSha256,
-            actualSha256: sourceSha256,
-        });
     }
     return { sha256: createHash('sha256').update(parse.readerFile).digest('hex') };
 }
@@ -255,11 +268,11 @@ function createImportFlow({ store, vaultFs, sourceRegistry, now = () => new Date
 
     /**
      * 发起一次导入。
-     * @param {{sourceToken: string, intent: string, parse?: {title?: string, author?: string, format?: string, chapters?: Array<Object>, readerFile?: Uint8Array, sourceSha256?: string}}} request 导入请求。
+     * @param {{sourceToken: string, intent: string, expectedSourceSha256?: string, parse?: {title?: string, author?: string, format?: string, chapters?: Array<Object>, readerFile?: Uint8Array, sourceSha256?: string}}} request 导入请求。`expectedSourceSha256` 仅供 Main 桥接探测使用。
      * @returns {Promise<Object>} 导入结果。
      * @throws {Error} 源不可用、哈希失败、解析结果非法或提交失败时抛稳定码错误。
      */
-    async function startImport({ sourceToken, intent, parse, parseError }) {
+    async function startImport({ sourceToken, intent, expectedSourceSha256, parse, parseError }) {
         if (!IMPORT_INTENTS.includes(intent)) {
             throw createVaultError(VAULT_ERROR_CODES.INVALID_ARGUMENT, `未登记的导入意图：${String(intent)}`, { intent });
         }
@@ -273,7 +286,9 @@ function createImportFlow({ store, vaultFs, sourceRegistry, now = () => new Date
         if (!manifest) {
             throw createVaultError(VAULT_ERROR_CODES.VAULT_NOT_INITIALIZED, '金库尚未初始化，无法导入。');
         }
-        const readerCopy = digestReaderCopy(parse, newSourceSha256);
+        assertSourceDigest(expectedSourceSha256, newSourceSha256);
+        const readerCopy = digestReaderCopy(parse);
+        assertSourceDigest(parse?.sourceSha256, newSourceSha256);
         // 命中按「活动版本 = 摘要 + 格式」判定：同字节不同格式是独立记录，不拿 SHA 单独当版本。
         // 扩展名无法确认格式时不猜版本：交给解析结果在下一步按「摘要 + 格式」精确命中。
         const sourceFormat = formatHintOf(source.fileName);
