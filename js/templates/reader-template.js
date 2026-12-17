@@ -37,8 +37,6 @@ export const readerTemplate = /* html */ `\
 
       <!-- 中段：章节进度绝对居中 -->
       <div class="hidden md:flex items-center space-x-2 font-medium text-xs">
-        <span style="color:var(--reader-text-title)" class="font-bold">{{ headerProgress.chapterTitle }}</span>
-        <span class="opacity-30">·</span>
         <span v-if="headerProgress.isFinished" class="px-2 py-0.5 rounded-full text-[11px]"
               style="background:var(--reader-bg-elevated);color:var(--reader-text-sub);border:1px solid var(--reader-border-line)">
           {{ headerProgress.badgeText }}
