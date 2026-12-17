@@ -15,13 +15,18 @@ import { escapeHtml } from '../core/format-utils.js';
 
 const STREAM_CARET = '<span class="ai-md-caret">▍</span>';
 
-/** 行内语法渲染：先转义，再依次还原 code / strong / em 白名单标签。 */
+/** 行内语法渲染：先转义并提取行内代码占位，再还原 strong / em，最后回填代码段。 */
 function renderInline(text) {
   let s = escapeHtml(text);
-  s = s.replace(/`([^`]+)`/g, (_, code) => `<code>${code}</code>`);
+  const codeSegments = [];
+  s = s.replace(/`([^`]+)`/g, (_, code) => {
+    const placeholder = `\u0000<${codeSegments.length}>\u0000`;
+    codeSegments.push(`<code>${code}</code>`);
+    return placeholder;
+  });
   s = s.replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>');
   s = s.replace(/\*([^*]+)\*/g, '<em>$1</em>');
-  return s;
+  return s.replace(/\u0000<(\d+)>\u0000/g, (_, index) => codeSegments[Number(index)]);
 }
 
 /**
