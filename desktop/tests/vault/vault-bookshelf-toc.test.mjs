@@ -15,9 +15,12 @@ import path from 'node:path';
 import { createRequire } from 'node:module';
 import JSZip from 'jszip';
 import { hydrateVaultBook } from '../../src/renderer/vault-bookshelf.mjs';
+import { sanitizeEpubBook } from '../../../js/core/file-importer.js';
 import { resolveOpenToc } from '../../../js/ui/reader-actions.js';
 
 const require = createRequire(import.meta.url);
+const { DOMParser } = require('@xmldom/xmldom');
+const { createVaultFs, sha256Hex } = require('../../src/main/vault/vault-fs.cjs');
 const { createVaultStore } = require('../../src/main/vault/vault-store.cjs');
 const { createSourceRegistry } = require('../../src/main/source-registry.cjs');
 const { createImportFlow } = require('../../src/main/import/import-flow.cjs');
@@ -114,14 +117,17 @@ async function makeHarness(t) {
     const registry = createSourceRegistry({ now: NOW });
     const registered = registry.register({ filePath: sourcePath });
     assert.equal(registered.ok, true);
-    const flow = createImportFlow({ store, vaultFs: require('../../src/main/vault/vault-fs.cjs').createVaultFs(), sourceRegistry: registry, now: NOW });
-    return { store, registry, flow, registered, chapters };
+    const flow = createImportFlow({ store, vaultFs: createVaultFs(), sourceRegistry: registry, now: NOW });
+    return { store, registry, flow, registered, chapters, bytes };
 }
 
 test('0-navPoint EPUB 导入后投影透出 chapters，引擎目录为空时仍可取目录', async (t) => {
     const harness = await makeHarness(t);
     if (!harness) return;
-    const { store, flow, registered, chapters } = harness;
+    const { store, flow, registered, chapters, bytes } = harness;
+    // R050 夹具随动：保留原始 0-navPoint EPUB，另生成净化载荷并绑定原书摘要。
+    globalThis.DOMParser = DOMParser;
+    const readerFile = await sanitizeEpubBook(new Blob([bytes]), JSZip);
 
     const imported = await flow.startImport({
         sourceToken: registered.value.sourceToken,
@@ -132,6 +138,8 @@ test('0-navPoint EPUB 导入后投影透出 chapters，引擎目录为空时仍�
             format: 'epub',
             chapters,
             toc: chapters.map((chapter) => ({ label: chapter.title, href: chapter.href })),
+            readerFile: new Uint8Array(await readerFile.arrayBuffer()),
+            sourceSha256: sha256Hex(bytes),
         },
     });
     assert.equal(imported.result, 'imported');

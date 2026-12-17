@@ -12,7 +12,7 @@ import {
   ENGINE_TYPES,
   getEngineTypeByExtension,
 } from './engine-router.js';
-import { parseBookFile } from './file-importer.js';
+import { parseBookFile, sanitizeEpubBook, sha256BookBlob } from './file-importer.js';
 
 const DEFAULT_PROGRESS_DEBOUNCE_MS = 80;
 const DEFAULT_READ_TICK_MS = 1000;
@@ -266,6 +266,23 @@ export function createReaderLifecycleManager(options = {}) {
   }
 
   async function prepareSource(book, route) {
+    let desktopEpubSource;
+    if (book.format === 'epub' && book.recordId && book.versionId) {
+      const readerCopy = book.readerCopy;
+      desktopEpubSource = readerCopy && book.readerFile;
+      if (!desktopEpubSource) {
+        try {
+          desktopEpubSource = await sanitizeEpubBook(book.file);
+        } catch (error) {
+          throw createManagerError('EPUB_SANITIZE_FAILED', '无法生成桌面 EPUB 的净化阅读副本。', error);
+        }
+      }
+      if (readerCopy && await sha256BookBlob(desktopEpubSource) !== readerCopy.sha256) {
+        throw createManagerError('EPUB_READER_COPY_MISMATCH', '桌面 EPUB 的净化阅读副本摘要不一致。');
+      }
+      book.readerFile = desktopEpubSource;
+    }
+
     if (route.format === 'txt' && !book.readerFile) {
       const repaired = await parseBookFile(book.file, { fileName: book.fileName });
       book.chapters = repaired.chapters;
@@ -285,7 +302,7 @@ export function createReaderLifecycleManager(options = {}) {
     }
 
     return {
-      source: book.readerFile || book.file,
+      source: desktopEpubSource || book.readerFile || book.file,
       metadata: {
         filename: book.readerFileName || book.fileName,
         title: book.title,

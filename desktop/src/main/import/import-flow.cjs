@@ -16,6 +16,7 @@
 
 const path = require('node:path');
 const { createHash, randomBytes } = require('node:crypto');
+const { types } = require('node:util');
 
 const { VAULT_ERROR_CODES, createVaultError } = require('../vault/vault-errors.cjs');
 const { SUPPORTED_FORMATS, sourceObjectSegments, resolveInsideVault } = require('../vault/vault-paths.cjs');
@@ -62,6 +63,27 @@ function formatHintOf(fileName) {
     if (!match) return null;
     const format = match[1].toLowerCase();
     return SUPPORTED_FORMATS.includes(format) ? format : null;
+}
+
+/**
+ * 复核 EPUB 净化产物绑定的原书摘要，再对实收阅读字节计算摘要。
+ * @param {Object|undefined} parse 渲染侧解析载荷。
+ * @param {string} sourceSha256 Main 当前实读的原书摘要。
+ * @returns {{sha256: string}|undefined} 可选阅读副本摘要，仅用于净化副本重开校验。
+ */
+function digestReaderCopy(parse, sourceSha256) {
+    if (parse?.format !== 'epub') return undefined;
+    if (!types.isUint8Array(parse.readerFile) || !parse.readerFile.byteLength
+        || typeof parse.sourceSha256 !== 'string' || !/^[a-f0-9]{64}$/.test(parse.sourceSha256)) {
+        throw createVaultError(VAULT_ERROR_CODES.PARSE_FAILED, 'EPUB 解析缺少净化阅读副本或原书摘要。');
+    }
+    if (parse.sourceSha256 !== sourceSha256) {
+        throw createVaultError(VAULT_ERROR_CODES.SOURCE_CHANGED, '源文件在解析期间发生变化，拒绝导入。', {
+            expectedSha256: parse.sourceSha256,
+            actualSha256: sourceSha256,
+        });
+    }
+    return { sha256: createHash('sha256').update(parse.readerFile).digest('hex') };
 }
 
 /**
@@ -179,8 +201,8 @@ function createImportFlow({ store, vaultFs, sourceRegistry, now = () => new Date
     }
 
     /**
-     * 构造活动记录。
-     * @param {{bookId: string, recordId: string, title: string, author: string, format: string, conflictSlot: string, sourceSha256: string, sourceBytes: number, status: string, createdAt: string, chapters?: Array<Object>, coverObject?: {sha256: string, bytes: number, mimeType: string}}} options 记录要素。
+     * 构造活动记录。source.sha256 始终指金库保存的原书，readerCopy.sha256 指净化后的阅读字节。
+     * @param {{bookId: string, recordId: string, title: string, author: string, format: string, conflictSlot: string, sourceSha256: string, sourceBytes: number, status: string, createdAt: string, chapters?: Array<Object>, coverObject?: {sha256: string, bytes: number, mimeType: string}, readerCopy?: {sha256: string}}} options 记录要素。
      * @returns {Object} 记录对象。
      */
     function buildRecord(options) {
@@ -202,6 +224,7 @@ function createImportFlow({ store, vaultFs, sourceRegistry, now = () => new Date
         const chapters = compactChapters(options.chapters);
         if (chapters.length) record.chapters = chapters;
         if (options.coverObject) record.coverObject = options.coverObject;
+        if (options.readerCopy) record.readerCopy = options.readerCopy;
         return record;
     }
 
@@ -232,7 +255,7 @@ function createImportFlow({ store, vaultFs, sourceRegistry, now = () => new Date
 
     /**
      * 发起一次导入。
-     * @param {{sourceToken: string, intent: string, parse?: {title?: string, author?: string, format?: string, chapters?: Array<Object>}}} request 导入请求。
+     * @param {{sourceToken: string, intent: string, parse?: {title?: string, author?: string, format?: string, chapters?: Array<Object>, readerFile?: Uint8Array, sourceSha256?: string}}} request 导入请求。
      * @returns {Promise<Object>} 导入结果。
      * @throws {Error} 源不可用、哈希失败、解析结果非法或提交失败时抛稳定码错误。
      */
@@ -250,6 +273,7 @@ function createImportFlow({ store, vaultFs, sourceRegistry, now = () => new Date
         if (!manifest) {
             throw createVaultError(VAULT_ERROR_CODES.VAULT_NOT_INITIALIZED, '金库尚未初始化，无法导入。');
         }
+        const readerCopy = digestReaderCopy(parse, newSourceSha256);
         // 命中按「活动版本 = 摘要 + 格式」判定：同字节不同格式是独立记录，不拿 SHA 单独当版本。
         // 扩展名无法确认格式时不猜版本：交给解析结果在下一步按「摘要 + 格式」精确命中。
         const sourceFormat = formatHintOf(source.fileName);
@@ -313,7 +337,8 @@ function createImportFlow({ store, vaultFs, sourceRegistry, now = () => new Date
                 confirmationId,
                 sourceToken,
                 intent,
-                parse,
+                parse: { title: parse.title, author, format, chapters: parse.chapters, cover: parse.cover },
+                readerCopy,
                 targetRecordId: conflict.recordId,
                 targetVersionId: conflict.versionId,
                 targetTitle: conflict.title,
@@ -346,6 +371,7 @@ function createImportFlow({ store, vaultFs, sourceRegistry, now = () => new Date
             status: statusForIntent(intent),
             createdAt: now(),
             chapters: parse.chapters,
+            readerCopy,
             coverObject: cover ? { sha256: cover.sha256, bytes: cover.bytes, mimeType: cover.mimeType } : undefined,
         });
         const committed = await store.runCommand({
@@ -449,6 +475,7 @@ function createImportFlow({ store, vaultFs, sourceRegistry, now = () => new Date
             status: statusForIntent(confirmation.intent),
             createdAt: target.createdAt,
             chapters: parse.chapters,
+            readerCopy: confirmation.readerCopy,
             coverObject: cover ? { sha256: cover.sha256, bytes: cover.bytes, mimeType: cover.mimeType } : undefined,
         });
 

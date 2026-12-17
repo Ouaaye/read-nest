@@ -4,6 +4,7 @@
  */
 
 import { resolveTocChapterTitle } from '../../../js/core/foliate-adapter.js';
+import { sha256BookBlob } from '../../../js/core/file-importer.js';
 
 const READ_CHUNK_BYTES = 8 * 1024 * 1024;
 
@@ -37,6 +38,23 @@ export function decodeCoverPayload(coverImage) {
         throw new Error(`内嵌封面超过 ${MAX_COVER_BYTES / 1024 / 1024} MB 上限，已拒绝导入；请压缩或移除封面后重试。`);
     }
     return { mimeType, bytes };
+}
+
+/**
+ * 为桌面导入生成可过 IPC 的解析快照。EPUB 阅读副本绑定到实际参与解析的原书字节。
+ * @param {Object} parsed 解析结果。
+ * @param {Blob} sourceFile 参与本次解析的原书。
+ * @param {Function} deepToRaw 递归脱 Proxy 快照。
+ * @returns {Promise<Object>} 解析载荷，带可选的净化 EPUB 字节及原书摘要。
+ */
+export async function buildVaultParsePayload(parsed, sourceFile, deepToRaw) {
+    const { title, author, format, chapters, coverImage, readerFile } = parsed;
+    const payload = { title, author, format, chapters, cover: decodeCoverPayload(coverImage) };
+    if (format === 'epub' && readerFile) {
+        payload.sourceSha256 = await sha256BookBlob(sourceFile);
+        payload.readerFile = new Uint8Array(await readerFile.arrayBuffer());
+    }
+    return deepToRaw(payload);
 }
 
 function unwrap(envelope) {
@@ -533,8 +551,8 @@ export async function importVaultBook({ vault, parseBookFile, deepToRaw, confirm
     if (selection.canceled) return null;
     const { sourceToken, displayName, bytes } = unwrap(selection);
     const file = await readFile(vault, { sourceToken }, displayName, bytes);
-    const { title, author, format, chapters, coverImage } = await parseBookFile(file);
-    const parse = deepToRaw({ title, author, format, chapters, cover: decodeCoverPayload(coverImage) });
+    const parsed = await parseBookFile(file);
+    const parse = await buildVaultParsePayload(parsed, file, deepToRaw);
     let receipt = await trackCommit(async () => unwrap(await vault.import({ sourceToken, intent: 'open', parse })));
     if (receipt.result === 'conflict') {
         const { confirmationId, targetVersionId, targetTitle, newSourceSha256 } = receipt;

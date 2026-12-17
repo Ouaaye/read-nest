@@ -11,6 +11,7 @@ import path from 'node:path';
 import vm from 'node:vm';
 import { createRequire } from 'node:module';
 import { createBridgeWishHost } from '../../src/renderer/bridge-wish-host.mjs';
+import { buildVaultParsePayload } from '../../src/renderer/vault-bookshelf.mjs';
 import { deepToRaw } from '../../../js/utils/raw.js';
 
 const require = createRequire(import.meta.url);
@@ -108,7 +109,10 @@ async function makeFixture(t, { coldWake = true, cancelReplyFails = false } = {}
     const parseBook = (name, text) => {
         calls.parse.push({ name, text });
         const [format, content] = text.split(':');
-        return { title: '潮汐', format, chapters: [{ title: '第一章', content }] };
+        const parsed = { title: '潮汐', format, chapters: [{ title: '第一章', content }] };
+        // R050 夹具随动：合成书源仍用于回执，解析桩为 EPUB 提供独立净化字节。
+        if (format === 'epub') parsed.readerFile = new Blob([`R050 wish fixture reader copy: ${content}`]);
+        return parsed;
     };
     const host = createBridgeWishHost({
         deepToRaw,
@@ -156,10 +160,12 @@ async function makeFixture(t, { coldWake = true, cancelReplyFails = false } = {}
             let receipt;
             if (ticket.mode === 'importAndOpen') {
                 const source = sourceRegistry.resolve(ticket.sourceToken);
+                const file = new File([fs.readFileSync(source.realPath)], ticket.displayName);
+                const parsed = parseBook(file.name, await file.text());
                 receipt = await importFlow.startImport({
                     sourceToken: ticket.sourceToken,
                     intent: 'open',
-                    parse: parseBook(ticket.displayName, fs.readFileSync(source.realPath, 'utf8')),
+                    parse: await buildVaultParsePayload(parsed, file, deepToRaw),
                 });
             } else {
                 receipt = { result: 'already-exists', recordId: ticket.recordId, versionId: ticket.versionId };

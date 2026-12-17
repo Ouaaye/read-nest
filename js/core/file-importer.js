@@ -15,6 +15,7 @@ import { loadPdfJs, PDFJS_CDN_CANDIDATES } from './pdf-adapter.js';
 import { DEFAULT_FOLIATE_CDN } from './foliate-adapter.js';
 
 let zipLibraryPromise;
+const EPUB_ZIP_ENTRY_DATE = new Date('1980-01-01T00:00:00.000Z');
 
 /** 获取 JSZip 构造器；允许调用方注入，便于离线或单元测试。 */
 async function getZipConstructor(Zip = globalThis.JSZip) {
@@ -49,7 +50,17 @@ function sanitizeHtmlText(text) {
 }
 
 /**
- * 复制 EPUB 并仅净化 XHTML/HTML 条目的脚本与事件属性。
+ * 对原书或阅读副本的完整字节计算摘要，供桌面导入与重开核对。
+ * @param {Blob} file 待核对字节
+ * @returns {Promise<string>} 小写十六进制 SHA-256
+ */
+export async function sha256BookBlob(file) {
+  const digest = await globalThis.crypto.subtle.digest('SHA-256', await file.arrayBuffer());
+  return Array.from(new Uint8Array(digest), (byte) => byte.toString(16).padStart(2, '0')).join('');
+}
+
+/**
+ * 复制 EPUB 并仅净化 XHTML/HTML 条目的脚本与事件属性。以固定顺序和元数据重打包，供桌面重开复算摘要。
  * @param {File|Blob} file EPUB 原文件
  * @param {*} [Zip] 可选 JSZip 构造器
  * @returns {Promise<Blob>} Foliate 使用的净化 EPUB 阅读副本
@@ -80,20 +91,26 @@ export async function sanitizeEpubBook(file, Zip) {
     if (/\.(?:xhtml?|html?)$/i.test(path)) htmlPaths.add(path);
   }
   const sanitizedZip = new Zip();
-  for (const [path, entry] of Object.entries(sourceZip.files)) {
+  const paths = Object.keys(sourceZip.files).filter((path) => path !== 'mimetype').sort();
+  if (sourceZip.file('mimetype')) {
+    paths.unshift('mimetype');
+  }
+  for (const path of paths) {
+    const entry = sourceZip.files[path];
+    const options = { date: EPUB_ZIP_ENTRY_DATE, createFolders: false, dir: entry.dir };
     if (entry.dir) {
-      sanitizedZip.folder(path);
-      continue;
+      sanitizedZip.file(path, null, options);
+    } else {
+      const bytes = htmlPaths.has(path)
+        ? new TextEncoder().encode(sanitizeHtmlText(await entry.async('string')))
+        : await entry.async('uint8array');
+      sanitizedZip.file(path, bytes, { ...options, compression: path === 'mimetype' ? 'STORE' : 'DEFLATE' });
     }
-    const bytes = htmlPaths.has(path)
-      ? new TextEncoder().encode(sanitizeHtmlText(await entry.async('string')))
-      : await entry.async('uint8array');
-    sanitizedZip.file(path, bytes);
   }
   return sanitizedZip.generateAsync({
     type: 'blob',
     mimeType: 'application/epub+zip',
-    compression: 'DEFLATE',
+    platform: 'DOS',
   });
 }
 

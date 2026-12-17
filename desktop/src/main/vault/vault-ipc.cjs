@@ -73,6 +73,7 @@ const SHELF_FIELDS = Object.freeze([
     'updatedAt',
     'chapters',
     'coverObject',
+    'readerCopy',
 ]);
 
 /**
@@ -194,7 +195,10 @@ function vaultError(code, message) {
  */
 function projectShelfEntry(record) {
     const entry = {};
-    for (const field of SHELF_FIELDS) entry[field] = record[field] === undefined ? null : record[field];
+    for (const field of SHELF_FIELDS) {
+        if (field === 'readerCopy' && record[field] === undefined) continue;
+        entry[field] = record[field] === undefined ? null : record[field];
+    }
     entry.noteCount = Array.isArray(record.notes) ? record.notes.filter((note) => !note.isDeleted).length : 0;
     return entry;
 }

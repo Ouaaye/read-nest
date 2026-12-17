@@ -10,7 +10,7 @@
  * 导入已提交而引擎失败时仍返回 `openResult`，由 Main 生成 `OPEN_FAILED` 终态。
  */
 
-import { loadVaultBooks, decodeCoverPayload } from './vault-bookshelf.mjs';
+import { loadVaultBooks, buildVaultParsePayload } from './vault-bookshelf.mjs';
 
 const READ_CHUNK_BYTES = 8 * 1024 * 1024;
 
@@ -57,16 +57,6 @@ async function readRegisteredSource(vault, sourceToken, fileName) {
         offset += bytes.length;
     }
     return new File(chunks, fileName);
-}
-
-/**
- * @param {Object} parsed 解析器产出。
- * @param {Function} deepToRaw 递归脱 Proxy 快照。
- * @returns {Object} 可跨 IPC 的解析载荷。
- */
-function buildParsePayload(parsed, deepToRaw) {
-    const { title, author, format, chapters, coverImage } = parsed || {};
-    return deepToRaw({ title, author, format, chapters, cover: decodeCoverPayload(coverImage) });
 }
 
 /**
@@ -135,9 +125,10 @@ export function createBridgeOpenHost({
         const fileName = typeof ticket.displayName === 'string' && ticket.displayName
             ? ticket.displayName
             : `source.${ticket.format || 'epub'}`;
+        let file;
         let parsed;
         try {
-            const file = await readRegisteredSource(vault, ticket.sourceToken, fileName);
+            file = await readRegisteredSource(vault, ticket.sourceToken, fileName);
             parsed = await parseBookFile(file);
             if (!parsed || typeof parsed.format !== 'string') throw new Error('解析器未给出受支持的格式。');
         } catch (error) {
@@ -149,7 +140,7 @@ export function createBridgeOpenHost({
             receipt = unwrap(await vault.import({
                 sourceToken: ticket.sourceToken,
                 intent: 'open',
-                parse: buildParsePayload(parsed, deepToRaw),
+                parse: await buildVaultParsePayload(parsed, file, deepToRaw),
             }));
         } catch (error) {
             return { error: { code: error?.code || 'import-failed', message: error?.message || '导入未提交。', stage: 'import' } };

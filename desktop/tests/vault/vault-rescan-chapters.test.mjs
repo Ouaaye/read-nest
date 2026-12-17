@@ -17,7 +17,7 @@ import { rescanVaultChapters } from '../../src/renderer/vault-bookshelf.mjs';
 
 const require = createRequire(import.meta.url);
 const { createVaultStore } = require('../../src/main/vault/vault-store.cjs');
-const { createVaultFs } = require('../../src/main/vault/vault-fs.cjs');
+const { createVaultFs, sha256Hex } = require('../../src/main/vault/vault-fs.cjs');
 const { createSourceRegistry } = require('../../src/main/source-registry.cjs');
 const { createImportFlow } = require('../../src/main/import/import-flow.cjs');
 
@@ -84,7 +84,12 @@ async function importZeroChapterBook(store, sourcePath) {
     const imported = await flow.startImport({
         sourceToken: registered.value.sourceToken,
         intent: 'open',
-        parse: { title: '老记录样本', author: '测试', format: 'epub', chapters: [] },
+        parse: {
+            title: '老记录样本', author: '测试', format: 'epub', chapters: [],
+            // R050 夹具随动：目录重扫仍用原合成书源，导入时注入净化桩字节和原书摘要。
+            readerFile: Buffer.from('R050 rescan fixture reader copy'),
+            sourceSha256: sha256Hex(fs.readFileSync(sourcePath)),
+        },
     });
     assert.equal(imported.result, 'imported');
     return { registry, flow, imported };

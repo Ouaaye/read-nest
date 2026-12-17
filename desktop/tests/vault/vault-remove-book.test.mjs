@@ -16,7 +16,7 @@ import { createRequire } from 'node:module';
 
 const require = createRequire(import.meta.url);
 const { createVaultStore } = require('../../src/main/vault/vault-store.cjs');
-const { createVaultFs } = require('../../src/main/vault/vault-fs.cjs');
+const { createVaultFs, sha256Hex } = require('../../src/main/vault/vault-fs.cjs');
 const { createSourceRegistry } = require('../../src/main/source-registry.cjs');
 const { createImportFlow } = require('../../src/main/import/import-flow.cjs');
 
@@ -84,6 +84,9 @@ async function importSample(store, sourcePath) {
             author: '测试',
             format: 'epub',
             chapters: [{ title: '第一章', href: 'OPS/ch1.xhtml' }],
+            // R050 夹具随动：保留原合成书源供归档核验，解析桩另给净化字节并绑定原书。
+            readerFile: Buffer.from('R050 remove fixture reader copy'),
+            sourceSha256: sha256Hex(fs.readFileSync(sourcePath)),
         },
     });
     assert.equal(imported.result, 'imported');

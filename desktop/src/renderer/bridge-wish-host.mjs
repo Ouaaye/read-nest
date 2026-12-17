@@ -3,7 +3,7 @@
  * @description 接收 Main 的书源令牌，读取并解析原书，经金库 IPC 提交想读导入。
  * 返回导入回执、冲突或分阶段错误。冲突时自动释放确认项，整个流程不触发 UI。
  */
-import { decodeCoverPayload } from './vault-bookshelf.mjs';
+import { buildVaultParsePayload } from './vault-bookshelf.mjs';
 
 const READ_CHUNK_BYTES = 8 * 1024 * 1024;
 
@@ -53,16 +53,6 @@ async function readRegisteredSource(vault, sourceToken, fileName) {
 }
 
 /**
- * @param {Object} parsed 解析器产出。
- * @param {Function} deepToRaw 递归脱 Proxy 快照。
- * @returns {Object} 可跨 IPC 的解析载荷。
- */
-function buildParsePayload(parsed, deepToRaw) {
-    const { title, author, format, chapters, coverImage } = parsed || {};
-    return deepToRaw({ title, author, format, chapters, cover: decodeCoverPayload(coverImage) });
-}
-
-/**
  * @param {{vault: Object, parseBookFile: Function, deepToRaw: Function}} options 金库桥、解析器与快照函数。
  * @returns {Readonly<{handle: Function}>} 想读宿主。通过令牌读取原书，提交或取消导入。
  */
@@ -83,7 +73,7 @@ export function createBridgeWishHost({ vault, parseBookFile, deepToRaw }) {
             const file = await readRegisteredSource(vault, ticket.sourceToken, fileName);
             const parsed = await parseBookFile(file);
             if (typeof parsed?.format !== 'string') throw new Error('解析器未给出受支持的格式。');
-            parse = buildParsePayload(parsed, deepToRaw);
+            parse = await buildVaultParsePayload(parsed, file, deepToRaw);
         } catch (error) {
             return { error: { code: error?.code || 'parse-failed', message: error?.message || '解析书源失败。', stage: 'parse', notCommitted: true } };
         }
